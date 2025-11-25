@@ -9,14 +9,12 @@ const supabase = createClient(
 
 export async function POST(req: Request) {
   try {
-    if (!process.env.GOOGLE_API_KEY) {
-      throw new Error("Manca la GOOGLE_API_KEY nel file .env.local");
-    }
+    if (!process.env.GOOGLE_API_KEY) throw new Error("Manca API Key");
 
     const genAI = new GoogleGenerativeAI(process.env.GOOGLE_API_KEY);
     const { pedId } = await req.json();
 
-    // A. Recupera dati dal DB
+    // A. Recupera dati PED
     const { data: ped, error: pedError } = await supabase
       .from("peds")
       .select(`*, clients (*, brand_kits (*))`)
@@ -29,112 +27,104 @@ export async function POST(req: Request) {
     const objective = ped.objectives?.[0] || "Crescita";
     const brandKit = ped.clients.brand_kits?.[0] || {};
     const tone = brandKit.tone_of_voice || "Professionale";
+    const target = brandKit.target_audience || "Generale";
     
-    // B. Prompt
+    // Leggiamo le preferenze
+    const requestedChannels = ped.channels && ped.channels.length > 0 ? ped.channels.join(", ") : "Instagram, Facebook";
+    const requestedCount = ped.posts_count || 5;
+
+    // B. Prompt Dinamico
     const prompt = `
-      Agisci come Social Media Manager.
-      Crea 5 post per il cliente "${clientName}".
+      Agisci come Social Media Manager esperto e creativo.
+      Crea ESATTAMENTE ${requestedCount} post per il cliente "${clientName}".
       
-      Dettagli:
+      REGOLE DI CONFIGURAZIONE:
+      - Canali ammessi: ${requestedChannels} (Distribuisci i post in modo strategico).
+      - Quantità totale: ${requestedCount} post.
+      
+      CONTESTO STRATEGICO:
       - Periodo: ${ped.start_date} - ${ped.end_date}
       - Obiettivo: ${objective}
       - Tono: ${tone}
+      - Target: ${target}
       
-      IMPORTANTE:
-      Devi rispondere SOLO con un Array JSON valido.
-      Non scrivere "Ecco i post", non usare markdown, non usare backtick.
+      REGOLE VISUAL (Fondamentali per NanoBanana Pro):
+      1. Descrivi SOLO il soggetto visivo, l'illuminazione, lo stile fotografico e la composizione.
+      2. VIETATO ASSOLUTAMENTE chiedere di inserire testo, scritte, loghi o parole nell'immagine.
+      3. Se è un Carosello, descrivi l'immagine di copertina più impattante possibile.
+      4. Stile: Fotorealistico, 8k, alta definizione.
       
-      Esempio JSON:
+      OUTPUT JSON (Array puro):
       [
         {
           "scheduled_at": "YYYY-MM-DD",
-          "channel": "Instagram", 
-          "post_type": "Image",
-          "copy_text": "Testo...",
-          "media_prompt": "Descrizione..."
+          "channel": "Canale scelto", 
+          "post_type": "Image/Video/Carousel",
+          "copy_text": "Testo del post coinvolgente...",
+          "media_prompt": "Descrizione visiva dettagliata SENZA TESTO..."
         }
       ]
     `;
 
-    // C. Logica "Invincibile": Usiamo i modelli che TU possiedi (Gemini 2.5)
-    // Basato sulla lista che hai fornito: "gemini-2.5-flash-preview-09-2025" è il più adatto.
+    // C. Chiamata AI (Priorità Gemini 3)
+    // Mettiamo Gemini 3 Pro Preview come prima scelta assoluta.
     const modelsToTry = [
-        "gemini-2.5-flash-preview-09-2025", 
-        "gemini-2.0-flash-exp", 
-        "gemini-2.5-flash"
+        "gemini-3-pro-preview", // IL TOP DI GAMMA (Cervello 2026)
+        "gemini-2.5-flash-preview-09-2025", // Fallback veloce
+        "gemini-2.0-flash-exp" // Fallback sperimentale
     ];
     
     let text = "";
     let success = false;
-    let lastError = "";
 
     for (const modelName of modelsToTry) {
         try {
-            console.log(`Tentativo con modello: ${modelName}...`);
+            console.log(`Tentativo generazione con: ${modelName}...`);
             const model = genAI.getGenerativeModel({ model: modelName });
             const result = await model.generateContent(prompt);
             const response = await result.response;
             text = response.text();
-            
-            if (text) {
-                success = true;
-                console.log(`--> SUCCESSO con ${modelName}!`);
+            if (text) { 
+                console.log(`--> Successo con ${modelName}`);
+                success = true; 
                 break; 
             }
-        } catch (e: any) {
-            console.log(`--> Fallito con ${modelName}:`, e.message);
-            lastError = e.message;
+        } catch (e: any) { 
+            console.log(`Skip ${modelName}:`, e.message); 
         }
     }
 
-    if (!success) {
-        throw new Error(`Tutti i modelli hanno fallito. Ultimo errore: ${lastError}`);
-    }
+    if (!success) throw new Error("Tutti i modelli AI sono occupati o irraggiungibili.");
 
-    // D. Pulizia JSON
-    console.log("Risposta grezza:", text.substring(0, 50) + "...");
-    
+    // D. Pulizia e Salvataggio
     let cleanedText = text.trim();
-    if (cleanedText.includes("```json")) {
-       cleanedText = cleanedText.split("```json")[1].split("```")[0].trim();
-    } else if (cleanedText.includes("```")) {
-       cleanedText = cleanedText.split("```")[1].split("```")[0].trim();
+    if (cleanedText.includes("```json")) cleanedText = cleanedText.split("```json")[1].split("```")[0].trim();
+    else if (cleanedText.includes("```")) cleanedText = cleanedText.split("```")[1].split("```")[0].trim();
+
+    let posts = JSON.parse(cleanedText);
+
+    // Sicurezza sul numero di post
+    if (posts.length > requestedCount) {
+        posts = posts.slice(0, requestedCount);
     }
 
-    let posts;
-    try {
-        posts = JSON.parse(cleanedText);
-    } catch (e) {
-        console.error("Errore parsing JSON:", cleanedText);
-        posts = []; 
-    }
+    const postsToSave = posts.map((post: any) => ({
+      ped_id: pedId,
+      channel: post.channel,
+      post_type: post.post_type || "Image",
+      scheduled_at: post.scheduled_at,
+      copy_text: post.copy_text,
+      media_prompt: post.media_prompt,
+      status: 'draft',
+      media_urls: [] 
+    }));
 
-    // E. Salva nel DB
-    if (posts.length > 0) {
-        const postsToSave = posts.map((post: any) => ({
-        ped_id: pedId,
-        channel: post.channel || "Instagram",
-        post_type: post.post_type || "Image",
-        scheduled_at: post.scheduled_at,
-        copy_text: post.copy_text,
-        media_prompt: post.media_prompt,
-        status: 'draft'
-        }));
-
-        const { error: saveError } = await supabase
-        .from("social_posts")
-        .insert(postsToSave);
-
-        if (saveError) throw saveError;
-    }
+    const { error: saveError } = await supabase.from("social_posts").insert(postsToSave);
+    if (saveError) throw saveError;
 
     return NextResponse.json({ success: true, count: posts.length });
 
   } catch (error: any) {
-    console.error("ERRORE API:", error);
-    return NextResponse.json({ 
-      error: error.message || "Errore sconosciuto",
-      details: error.toString() 
-    }, { status: 500 });
+    return NextResponse.json({ error: error.message }, { status: 500 });
   }
 }

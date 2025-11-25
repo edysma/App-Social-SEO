@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 
-// Configura Supabase
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
@@ -9,44 +8,48 @@ const supabase = createClient(
 
 export async function POST(req: Request) {
   try {
-    const { postId, prompt } = await req.json();
+    // Riceviamo anche currentMedia se volessimo aggiungere slide in futuro
+    const { postId, prompt, currentMedia = [] } = await req.json();
 
     if (!prompt) throw new Error("Manca il prompt dell'immagine");
 
-    // 1. Chiamiamo Google Imagen 4 (via REST API diretta per sicurezza)
     const apiKey = process.env.GOOGLE_API_KEY;
-    // Usiamo il modello esatto che hai nella lista: imagen-4.0-generate-001
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/imagen-4.0-generate-001:predict?key=${apiKey}`;
+    
+    // 1. Chiamiamo Google Gemini 3 (NanoBanana Pro)
+    // Endpoint generateContent (diverso da Imagen 4)
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-image-preview:generateContent?key=${apiKey}`;
 
     const response = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        instances: [{ prompt: prompt }],
-        parameters: {
-          sampleCount: 1,
-          aspectRatio: "1:1" // Quadrato per Instagram/Feed
+        contents: [{ 
+            parts: [{ text: prompt }] 
+        }],
+        generationConfig: {
+            responseModalities: ["IMAGE"], // Forza la risposta come immagine
         }
       })
     });
 
     if (!response.ok) {
         const errText = await response.text();
-        throw new Error(`Errore Google Imagen: ${errText}`);
+        throw new Error(`Errore NanoBanana: ${errText}`);
     }
 
     const data = await response.json();
     
-    // Imagen restituisce l'immagine in Base64
-    const base64Image = data.predictions?.[0]?.bytesBase64Encoded;
-    if (!base64Image) throw new Error("Nessuna immagine generata");
+    // Estrazione specifica per Gemini 3
+    const imagePart = data.candidates?.[0]?.content?.parts?.find((p: any) => p.inlineData);
+    const base64Image = imagePart?.inlineData?.data;
 
-    // 2. Convertiamo Base64 in un file vero (Buffer)
+    if (!base64Image) throw new Error("Nessuna immagine generata da NanoBanana");
+
+    // 2. Convertiamo Base64 in Buffer e Upload
     const buffer = Buffer.from(base64Image, 'base64');
-
-    // 3. Carichiamo su Supabase Storage
     const fileName = `post_${postId}_${Date.now()}.png`;
-    const { data: uploadData, error: uploadError } = await supabase
+    
+    const { error: uploadError } = await supabase
       .storage
       .from('generated-media') 
       .upload(fileName, buffer, {
@@ -56,26 +59,36 @@ export async function POST(req: Request) {
 
     if (uploadError) throw uploadError;
 
-    // 4. Otteniamo l'URL pubblico
+    // 3. Otteniamo URL Pubblico
     const { data: publicUrlData } = supabase
       .storage
       .from('generated-media')
       .getPublicUrl(fileName);
 
-    const publicUrl = publicUrlData.publicUrl;
+    const newImageUrl = publicUrlData.publicUrl;
 
-    // 5. Aggiorniamo il Post nel Database
+    // 4. Aggiorniamo il DB (LOGICA CAROSELLO)
+    // Invece di 'media_url' stringa, usiamo 'media_urls' array JSONB.
+    // Per ora, ogni volta che generi, creiamo una nuova lista con 1 sola immagine (la copertina).
+    // In futuro, potremo fare [...currentMedia, newImageUrl] per aggiungere slide.
+    const updatedMediaList = [newImageUrl];
+
     const { error: dbError } = await supabase
       .from('social_posts')
       .update({ 
-        media_url: publicUrl,
+        media_urls: updatedMediaList, // Nota il plurale!
         status: 'draft' 
       })
       .eq('id', postId);
 
     if (dbError) throw dbError;
 
-    return NextResponse.json({ success: true, imageUrl: publicUrl });
+    // Restituiamo sia l'URL singolo (per retrocompatibilità) che la lista
+    return NextResponse.json({ 
+        success: true, 
+        imageUrl: newImageUrl, 
+        mediaList: updatedMediaList 
+    });
 
   } catch (error: any) {
     console.error("ERRORE IMMAGINE:", error);
