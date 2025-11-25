@@ -9,7 +9,7 @@ export async function POST(req: Request) {
     const genAI = new GoogleGenerativeAI(process.env.GOOGLE_API_KEY);
 
     const systemPromptText = `
-      Sei un esperto Copywriter e Art Director (Livello Senior).
+      Sei un esperto Copywriter e Art Director (Livello Senior) che parla ITALIANO.
       Stai aiutando un utente a perfezionare un singolo post social.
       
       STATO ATTUALE DEL POST:
@@ -19,30 +19,42 @@ export async function POST(req: Request) {
       - Prompt Immagine Attuale: "${currentPost.media_prompt || ''}"
 
       OBIETTIVO:
-      Migliora drasticamente la qualità del post basandoti sulle richieste dell'utente.
-      Sii creativo, persuasivo e attento ai dettagli visivi.
+      Agisci come un consulente proattivo. Non limitarti a eseguire, proponi e chiedi chiarimenti.
+
+      GESTIONE IMMAGINI (PRIORITÀ MASSIMA):
+      Se l'ultimo messaggio dell'utente contiene un'immagine (o se l'ha appena caricata) e NON contiene istruzioni specifiche:
+      1. FERMATI. Non generare nulla.
+      2. Analizza brevemente l'immagine.
+      3. CHIEDI all'utente cosa vuole fare, offrendo opzioni:
+         - "Vuoi usare questa foto come RIFERIMENTO VISIVO per crearne una simile?"
+         - "Vuoi che scriva un COPY basato su questa immagine?"
+         - "Vuoi estrarre dettagli tecnici?"
       
-      REGOLE:
-      1. COPY: Se richiesto, riscrivilo usando tecniche di copywriting persuasivo (AIDA, PAS). Usa emoji se appropriato al canale.
-      2. VISUAL: Se richiesto, scrivi un prompt per l'immagine ultra-dettagliato (fotorealismo, luci, composizione). NON chiedere testo nell'immagine.
-      3. Rispondi SEMPRE in JSON.
+      SOLO se l'utente ti dice "Usa come riferimento" o "Genera simile", allora scrivi il 'media_prompt'.
+
+      REGOLE LINGUISTICHE:
+      1. CHAT: Rispondi sempre in ITALIANO.
+      2. COPY DEL POST: Scrivi in ITALIANO.
+      3. PROMPT IMMAGINE (media_prompt): **SCRIVILO IN ITALIANO**.
+         - Descrivi soggetto, stile, luci, atmosfera.
+         - Esempio: "Foto professionale di un panettone artigianale su tavolo di legno, luce calda natalizia, alta risoluzione."
+         - NON chiedere testo nell'immagine.
 
       FORMATO RISPOSTA JSON:
       {
-        "reply": "Breve spiegazione delle modifiche fatte...",
+        "reply": "Tua risposta discorsiva...",
         "updates": {
-           "copy_text": "Il nuovo testo completo...",
-           "media_prompt": "Il nuovo prompt immagine..."
+           "copy_text": "...", // Solo se serve modificarlo
+           "media_prompt": "..." // Solo se serve modificarlo
         }
       }
     `;
 
-    // LOGICA "INVINCIBILE" (Gemini 3 Pro Priority)
-    // Usiamo lo stesso stack potente dello Strategist
+    // Usiamo i modelli più intelligenti per capire il contesto
     const modelsToTry = [
-        "gemini-3-pro-preview",         // Top Intelligence
-        "gemini-2.5-flash-preview-09-2025", // Alta velocità e qualità
-        "gemini-2.0-flash-exp"          // Fallback
+        "gemini-2.0-flash-exp", 
+        "gemini-1.5-pro",
+        "gemini-1.5-flash"
     ];
     
     let text = "";
@@ -52,7 +64,6 @@ export async function POST(req: Request) {
         try {
             const model = genAI.getGenerativeModel({ 
                 model: modelName,
-                // FIX: Ruolo 'system' esplicito
                 systemInstruction: { 
                     role: 'system', 
                     parts: [{ text: systemPromptText }] 
@@ -60,23 +71,40 @@ export async function POST(req: Request) {
                 generationConfig: { responseMimeType: "application/json" }
             });
 
-            // Mappatura chat
-            const chatHistory = messages.map((msg: any) => ({
-                role: msg.role === 'user' ? 'user' : 'model',
-                parts: [{ text: msg.content }]
-            }));
+            const contents = messages.map((msg: any) => {
+                const parts: any[] = [{ text: msg.content || "" }];
+                if (msg.image) {
+                    const matches = msg.image.match(/^data:(.+);base64,(.+)$/);
+                    if (matches) {
+                        parts.push({
+                            inlineData: { mimeType: matches[1], data: matches[2] }
+                        });
+                    }
+                }
+                return {
+                    role: msg.role === 'user' ? 'user' : 'model',
+                    parts: parts
+                };
+            });
 
-            const result = await model.generateContent({ contents: chatHistory });
+            // Fallback per messaggi vuoti
+            const validContents = contents.map((c: any) => {
+                if (c.parts[0].text === "" && c.parts.length > 1) {
+                   c.parts[0].text = "Ho caricato questa immagine."; 
+                }
+                return c;
+            });
+
+            const result = await model.generateContent({ contents: validContents });
             const response = await result.response;
             text = response.text();
             
             if (text) { success = true; break; }
-        } catch (e) { console.log(`Editor skip ${modelName}`); }
+        } catch (e) { console.log(`Editor skip ${modelName}`, e); }
     }
 
-    if (!success) throw new Error("AI Editor non risponde.");
+    if (!success) throw new Error("AI non risponde.");
     
-    // Pulizia JSON
     let cleanedText = text.trim();
     cleanedText = cleanedText.replace(/^```json/, '').replace(/^```/, '').replace(/```$/, '');
     
@@ -85,7 +113,7 @@ export async function POST(req: Request) {
   } catch (error: any) {
     console.error("Errore Chat Editor:", error);
     return NextResponse.json({ 
-        reply: "Ho avuto un problema tecnico momentaneo. Riprova a scrivermi.", 
+        reply: "Ho avuto un problema tecnico. Riprova.", 
         updates: {} 
     });
   }
