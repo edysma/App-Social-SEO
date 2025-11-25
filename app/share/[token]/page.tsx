@@ -94,7 +94,12 @@ export default function ClientReviewPage() {
     try {
         const response = await fetch("/api/client-review", {
             method: "POST",
-            body: JSON.stringify({ postId, status, feedback: feedbackText }),
+            body: JSON.stringify({ 
+                action: 'update_post', 
+                postId, 
+                status, 
+                feedback: feedbackText 
+            }),
         })
         
         if (response.ok) {
@@ -107,10 +112,29 @@ export default function ClientReviewPage() {
     } catch (e) { alert("Errore di connessione") }
   }
 
-  // Funzione Finale
-  const handleFinishReview = () => {
-      setReviewCompleted(true)
-      // Qui in futuro potremmo chiamare un'API per inviare una mail di notifica al SMM
+  // Funzione Finale: Conclude la revisione e aggiorna lo stato del PED
+  const handleFinishReview = async () => {
+      if (!confirm("Sei sicuro di voler inviare la revisione?")) return;
+      
+      setProcessing(true);
+      try {
+          const response = await fetch("/api/client-review", {
+              method: "POST",
+              body: JSON.stringify({ 
+                  action: 'complete_review', 
+                  pedId: ped.id 
+              }),
+          });
+          
+          if (response.ok) {
+              setReviewCompleted(true);
+          } else {
+              alert("Errore nell'invio del feedback.");
+          }
+      } catch (e) {
+          alert("Errore di connessione");
+      }
+      setProcessing(false);
   }
 
   // Helper UI
@@ -140,8 +164,8 @@ export default function ClientReviewPage() {
               <div className="bg-green-100 p-4 rounded-full mb-4">
                   <CheckCircle2 className="h-12 w-12 text-green-600" />
               </div>
-              <h1 className="text-2xl font-bold text-slate-900 mb-2">Revisione Completata!</h1>
-              <p className="text-slate-600 max-w-md">Grazie per il tuo feedback. Il team analizzerà le tue richieste e procederà con la pubblicazione dei post approvati.</p>
+              <h1 className="text-2xl font-bold text-slate-900 mb-2">Grazie!</h1>
+              <p className="text-slate-600 max-w-md">Il tuo feedback è stato inviato al Social Media Manager. Il team analizzerà le tue richieste e procederà con la pubblicazione dei post approvati.</p>
               <Button variant="outline" className="mt-8" onClick={() => setReviewCompleted(false)}>Torna ai post</Button>
           </div>
       )
@@ -284,7 +308,7 @@ export default function ClientReviewPage() {
                 Hai finito di controllare i post? 
                 <span className="hidden sm:inline"> Invia la conferma al tuo Social Media Manager.</span>
               </div>
-              <Button onClick={handleFinishReview} className="bg-slate-900 text-white hover:bg-slate-800 w-full sm:w-auto shadow-md transition-all hover:scale-105">
+              <Button onClick={handleFinishReview} disabled={processing} className="bg-slate-900 text-white hover:bg-slate-800 w-full sm:w-auto shadow-md transition-all hover:scale-105">
                   <Check className="mr-2 h-4 w-4" /> Conferma Revisione
               </Button>
           </div>
