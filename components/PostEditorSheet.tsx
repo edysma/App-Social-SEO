@@ -8,7 +8,7 @@ import { Badge } from "./ui/badge"
 import { Sheet, SheetContent, SheetTitle, SheetDescription } from "./ui/sheet"
 import { ScrollArea } from "./ui/scroll-area"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select" 
-import { Send, Bot, User, Sparkles, RefreshCw, Loader2, Instagram, Facebook, Linkedin, Video, Plus, Trash2, Image as ImageIcon, UploadCloud, Paperclip, X } from "lucide-react"
+import { Send, Bot, User, Sparkles, RefreshCw, Loader2, Instagram, Facebook, Linkedin, Video, Plus, Trash2, Image as ImageIcon, UploadCloud, Paperclip, X, AlertCircle } from "lucide-react"
 
 // --- CONFIGURAZIONE FORMATI E CANALI ---
 const CHANNEL_CONFIG: any = {
@@ -16,36 +16,36 @@ const CHANNEL_CONFIG: any = {
     label: "Instagram",
     icon: <Instagram className="h-4 w-4 text-pink-600" />,
     formats: [
-      { id: 'feed', label: 'Feed (1:1)', ratio: 'aspect-square', promptSuffix: 'square format, 1:1 aspect ratio' },
-      { id: 'portrait', label: 'Portrait (4:5)', ratio: 'aspect-[4/5]', promptSuffix: 'vertical portrait format, 4:5 aspect ratio' },
-      { id: 'story', label: 'Story (9:16)', ratio: 'aspect-[9/16]', promptSuffix: 'full vertical format, 9:16 aspect ratio' },
-      { id: 'reel', label: 'Reel (9:16)', ratio: 'aspect-[9/16]', promptSuffix: 'full vertical format, 9:16 aspect ratio' },
-      { id: 'carousel', label: 'Carosello (1:1)', ratio: 'aspect-square', promptSuffix: 'square format, 1:1 aspect ratio' }
+      { id: 'feed', label: 'Feed (1:1)', ratio: 'aspect-square' },
+      { id: 'portrait', label: 'Portrait (4:5)', ratio: 'aspect-[4/5]' },
+      { id: 'story', label: 'Story (9:16)', ratio: 'aspect-[9/16]' },
+      { id: 'reel', label: 'Reel (9:16)', ratio: 'aspect-[9/16]' },
+      { id: 'carousel', label: 'Carosello (1:1)', ratio: 'aspect-square' }
     ]
   },
   facebook: {
     label: "Facebook",
     icon: <Facebook className="h-4 w-4 text-blue-600" />,
     formats: [
-      { id: 'feed', label: 'Feed (Landscape)', ratio: 'aspect-video', promptSuffix: 'landscape format, 16:9 aspect ratio' },
-      { id: 'square', label: 'Feed (Square)', ratio: 'aspect-square', promptSuffix: 'square format, 1:1 aspect ratio' },
-      { id: 'story', label: 'Story (9:16)', ratio: 'aspect-[9/16]', promptSuffix: 'full vertical format, 9:16 aspect ratio' }
+      { id: 'feed', label: 'Feed (Landscape)', ratio: 'aspect-video' },
+      { id: 'square', label: 'Feed (Square)', ratio: 'aspect-square' },
+      { id: 'story', label: 'Story (9:16)', ratio: 'aspect-[9/16]' }
     ]
   },
   linkedin: {
     label: "LinkedIn",
     icon: <Linkedin className="h-4 w-4 text-blue-700" />,
     formats: [
-      { id: 'post', label: 'Post (Quadrato)', ratio: 'aspect-square', promptSuffix: 'square format, 1:1 aspect ratio' },
-      { id: 'article', label: 'Articolo/Link', ratio: 'aspect-video', promptSuffix: 'landscape format, 16:9 aspect ratio' },
-      { id: 'document', label: 'Carosello PDF', ratio: 'aspect-[1/1.41]', promptSuffix: 'vertical A4 format' }
+      { id: 'post', label: 'Post (Quadrato)', ratio: 'aspect-square' },
+      { id: 'article', label: 'Articolo/Link', ratio: 'aspect-video' },
+      { id: 'document', label: 'Carosello PDF', ratio: 'aspect-[1/1.41]' }
     ]
   },
   tiktok: {
     label: "TikTok",
     icon: <Video className="h-4 w-4 text-black" />,
     formats: [
-      { id: 'video', label: 'Video (9:16)', ratio: 'aspect-[9/16]', promptSuffix: 'full vertical format, 9:16 aspect ratio' }
+      { id: 'video', label: 'Video (9:16)', ratio: 'aspect-[9/16]' }
     ]
   }
 }
@@ -114,9 +114,24 @@ export function PostEditorSheet({ post, isOpen, onClose, onSave, onGenerateImage
       }
       setSelectedFormat(initialFormat)
 
-      setMessages([
+      // MESSAGGIO DI BENVENUTO INTELLIGENTE
+      const initialMessages = [
         { role: 'model', content: `Sto modificando il post per ${validChannel}. Come posso aiutarti?` }
-      ])
+      ]
+
+      // Se c'è un feedback del cliente, lo iniettiamo subito in chat!
+      if (post.client_feedback && (post.status === 'changes_requested' || post.status === 'draft')) {
+          initialMessages.push({
+              role: 'system',
+              content: `🚨 FEEDBACK CLIENTE: "${post.client_feedback}"`
+          })
+          initialMessages.push({
+              role: 'model',
+              content: "Vedo che il cliente ha richiesto modifiche. Vuoi che applichi subito i suggerimenti del feedback?"
+          })
+      }
+
+      setMessages(initialMessages)
     }
   }, [post])
 
@@ -182,6 +197,7 @@ export function PostEditorSheet({ post, isOpen, onClose, onSave, onGenerateImage
   const currentFormat = currentConfig.formats.find((f: any) => f.id === selectedFormat) || currentConfig.formats[0]
   const currentMediaUrl = localMediaUrls[currentSlide] || ""
 
+  // INVIO CHAT (Multimodale + Context Feedback)
   async function handleSend() {
     if (!input.trim() && !chatImage) return
 
@@ -197,10 +213,22 @@ export function PostEditorSheet({ post, isOpen, onClose, onSave, onGenerateImage
     setLoadingChat(true)
 
     try {
+      // Aggiungiamo il feedback cliente al contesto dell'API se presente
+      // Così l'AI sa cosa deve correggere anche se l'utente scrive solo "Fallo"
+      const contextMessages = [...messages, userMsg];
+      
+      if (post.client_feedback) {
+          // Trucco: iniettiamo il feedback come messaggio di sistema nascosto prima dell'ultimo messaggio
+          contextMessages.splice(contextMessages.length - 1, 0, {
+              role: 'system',
+              content: `CONTEXT: Il cliente ha rifiutato la versione precedente con questo feedback: "${post.client_feedback}". Assicurati che le modifiche risolvano questo punto.`
+          })
+      }
+
       const response = await fetch("/api/post-editor-chat", {
         method: "POST",
         body: JSON.stringify({
-          messages: [...messages, userMsg], 
+          messages: contextMessages,
           currentPost: { 
               ...post, 
               copy_text: localCopy, 
@@ -230,7 +258,6 @@ export function PostEditorSheet({ post, isOpen, onClose, onSave, onGenerateImage
     setGeneratingImg(true)
     
     // INIEZIONE FORMATO NEL PROMPT
-    // Aggiungiamo istruzioni sul formato al prompt visivo per guidare l'AI
     const enhancedPrompt = `${localPrompt}. Format: ${currentFormat.promptSuffix || 'square'}.`
     
     const newUrl = await onGenerateImage(post.id, enhancedPrompt)
@@ -281,7 +308,9 @@ export function PostEditorSheet({ post, isOpen, onClose, onSave, onGenerateImage
                             
                             <div className={`flex gap-2 max-w-[90%] ${m.role === 'user' ? 'flex-row-reverse' : ''} ${m.role === 'system' ? 'justify-center w-full' : ''}`}>
                                 {m.role === 'system' ? (
-                                    <span className="text-[10px] bg-yellow-100 text-yellow-800 px-2 py-1 rounded-full border border-yellow-200 text-center leading-tight">{m.content}</span>
+                                    <span className="text-[10px] bg-red-50 text-red-600 px-3 py-1.5 rounded-lg border border-red-100 text-center leading-tight font-medium shadow-sm w-full">
+                                        {m.content}
+                                    </span>
                                 ) : (
                                     <>
                                         <div className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 ${m.role === 'user' ? 'bg-slate-200' : 'bg-violet-100 text-violet-600'}`}>
@@ -303,7 +332,6 @@ export function PostEditorSheet({ post, isOpen, onClose, onSave, onGenerateImage
                 </div>
             </ScrollArea>
 
-            {/* INPUT AREA CHAT */}
             <div className="p-4 border-t bg-white relative">
                 {chatImage && (
                     <div className="absolute bottom-full left-4 mb-2 bg-white p-2 rounded-lg shadow-lg border border-slate-200 flex items-start gap-2 animate-in slide-in-from-bottom-2">
@@ -334,7 +362,7 @@ export function PostEditorSheet({ post, isOpen, onClose, onSave, onGenerateImage
                     <Input 
                         value={input} 
                         onChange={e => setInput(e.target.value)} 
-                        placeholder={chatImage ? "Chiedi qualcosa sull'immagine..." : "Chiedi modifiche..."} 
+                        placeholder="Chiedi modifiche..." 
                         className="flex-1 text-sm" 
                     />
                     <Button type="submit" size="icon" disabled={loadingChat || (!input.trim() && !chatImage)}>
@@ -350,8 +378,19 @@ export function PostEditorSheet({ post, isOpen, onClose, onSave, onGenerateImage
             {/* HEADER TOOLBAR */}
             <div className="p-3 border-b flex justify-between items-center bg-slate-50/50">
                 <div className="flex gap-3 items-center">
+                    
+                    {/* BANNER FEEDBACK IN TESTATA (Se presente) */}
+                    {post.client_feedback && (post.status === 'changes_requested') && (
+                         <div className="flex items-center gap-2 bg-red-50 text-red-700 px-3 py-1 rounded-full text-xs font-medium border border-red-100 animate-pulse">
+                             <AlertCircle className="h-3 w-3" />
+                             Feedback Cliente Attivo
+                         </div>
+                    )}
+
+                    <div className="h-6 w-px bg-slate-200 mx-2" />
+
+                    {/* Selettori */}
                     <div>
-                        <label className="text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-1 block">Canale</label>
                         <Select value={selectedChannel} onValueChange={handleChannelChange}>
                             <SelectTrigger className="h-8 w-[130px] bg-white text-xs"><SelectValue /></SelectTrigger>
                             <SelectContent>
@@ -362,7 +401,6 @@ export function PostEditorSheet({ post, isOpen, onClose, onSave, onGenerateImage
                         </Select>
                     </div>
                     <div>
-                        <label className="text-[9px] font-bold text-slate-400 uppercase tracking-wider mb-1 block">Formato</label>
                         <Select value={selectedFormat} onValueChange={setSelectedFormat}>
                             <SelectTrigger className="h-8 w-[140px] bg-white text-xs"><SelectValue /></SelectTrigger>
                             <SelectContent>
@@ -373,14 +411,29 @@ export function PostEditorSheet({ post, isOpen, onClose, onSave, onGenerateImage
                         </Select>
                     </div>
                 </div>
+
                 <div className="flex gap-2">
                     <Button variant="outline" size="sm" onClick={onClose} className="h-8 text-xs">Annulla</Button>
                     <Button onClick={handleSave} size="sm" disabled={saving} className="bg-blue-600 text-white h-8 text-xs">{saving ? "Salvando..." : "Salva"}</Button>
                 </div>
             </div>
 
-            {/* CONTENUTO */}
+            {/* AREA CONTENUTO SCROLLABILE */}
             <div className="flex-1 overflow-y-auto p-6 space-y-6 bg-slate-50/30">
+                
+                {/* ALERT FEEDBACK ESTESO SOPRA AL POST */}
+                {post.client_feedback && (post.status === 'changes_requested') && (
+                    <div className="bg-red-50 border-l-4 border-red-500 p-4 rounded-r-md shadow-sm">
+                        <div className="flex gap-2">
+                            <AlertCircle className="h-5 w-5 text-red-600 shrink-0" />
+                            <div>
+                                <h3 className="text-sm font-bold text-red-800 uppercase tracking-wide">Richiesta Modifica Cliente</h3>
+                                <p className="text-sm text-red-700 mt-1 italic">"{post.client_feedback}"</p>
+                            </div>
+                        </div>
+                    </div>
+                )}
+
                 <div className="space-y-4">
                     <div className="flex justify-between items-center px-1">
                         <label className="text-xs font-bold uppercase text-slate-500">Visual & Slide</label>
@@ -430,7 +483,7 @@ export function PostEditorSheet({ post, isOpen, onClose, onSave, onGenerateImage
                             <label className="text-[10px] font-bold text-violet-600 uppercase flex items-center gap-1">
                                 <Sparkles className="h-3 w-3" /> Prompt Immagine (AI) - Slide {currentSlide + 1}
                             </label>
-                            {/* NUOVO TASTO RIGENERA QUI SOTTO IL PROMPT */}
+                            {/* Tasto Rigenera Immagine */}
                             <Button 
                                 size="sm" 
                                 variant="ghost" 
