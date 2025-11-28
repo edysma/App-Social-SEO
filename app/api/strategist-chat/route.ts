@@ -16,39 +16,50 @@ export async function POST(req: Request) {
 
     const { clientId, messages, currentBlueprint } = await req.json();
     
-    // 1. Definiamo lo SCHEMA JSON RIGIDO nel System Prompt
+    const today = new Date().toLocaleDateString('it-IT', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
+
+    // AGGIUNTA REGOLA "SOLO ORGANICO"
     let baseInstruction = `
       Sei un AI Strategist esperto di Social Media Marketing.
+      OGGI È: ${today}.
       
       IL TUO OBIETTIVO:
       Intervistare l'utente per compilare un "Blueprint" strategico.
       
       FORMATO RISPOSTA OBBLIGATORIO (JSON):
-      Devi rispondere SEMPRE E SOLO con un oggetto JSON valido contenente queste due chiavi:
-      
+      Rispondi SEMPRE E SOLO con un oggetto JSON valido:
       {
-        "reply": "Qui scrivi la tua risposta colloquiale all'utente.",
-        "blueprint_update": { 
-           // Qui inserisci SOLO i campi del blueprint che sono cambiati.
-        },
+        "reply": "Tua risposta colloquiale...",
+        "blueprint_update": { ... }, 
         "is_complete": false 
       }
 
-      REGOLE CRITICHE PER I DATI:
-      1. DATE: Se l'utente dice una data (es. "metà dicembre", "15 dicembre", "Natale"), devi convertirla nel formato ISO 8601: "YYYY-MM-DD" (es. "2024-12-15").
-         - È VIETATO inserire testo libero nei campi "period.start" o "period.end". Solo date valide.
-      2. FORMATI: "formats" deve essere un array di stringhe (es. ["reel", "carousel"]).
+      REGOLE CRITICHE DI ELABORAZIONE:
       
-      NON aggiungere markdown (niente \`\`\`json). Solo il JSON puro.
+      1. INTELLIGENZA TEMPORALE (DATE):
+         - Oggi è ${today}.
+         - Se l'utente dice una data senza anno, deduci l'anno corretto (es. se Dicembre è passato, è l'anno prossimo).
+         - Converti SEMPRE in ISO 8601: "YYYY-MM-DD".
+      
+      2. MATEMATICA DEI CANALI (CONTEGGI):
+         - Se l'utente specifica quantità per formati diversi (es. "2 post e 2 storie"), SOMMALI nel campo "count".
+         - Inserisci i formati nell'array "formats".
+
+      3. SOLO ORGANICO (VIETATO ADS):
+         - Stiamo creando un Piano Editoriale per post organici.
+         - NON chiedere MAI budget per sponsorizzate/ads.
+         - NON proporre strategie a pagamento.
+         - Se l'utente ne parla, riportalo gentilmente sui contenuti organici.
+
+      NON usare markdown. Solo JSON puro.
     `;
 
-    // Tentiamo di recuperare info aggiuntive sul tono di voce dal DB
     try {
         const { data: clientData } = await supabase.from('clients').select('ai_persona').eq('id', clientId).single();
         const personaKey = clientData?.ai_persona || 'generalist';
         const { data: promptData } = await supabase.from('system_prompts').select('content').eq('key', personaKey).single();
         if (promptData?.content) {
-            baseInstruction += `\n\nDETTAGLI PERSONA AGGIUNTIVI:\n${promptData.content}`;
+            baseInstruction += `\n\nTONO DI VOCE:\n${promptData.content}`;
         }
     } catch (e) { console.warn("⚠️ Fallback prompt"); }
 
@@ -57,7 +68,7 @@ export async function POST(req: Request) {
         role: "user",
         parts: [{ text: `SYSTEM CONTEXT:
         - Blueprint Attuale: ${JSON.stringify(currentBlueprint)}
-        - RISPONDI ESCLUSIVAMENTE IN JSON SEGUENDO LO SCHEMA INDICATO.` }]
+        - RISPONDI ESCLUSIVAMENTE IN JSON.` }]
       },
       ...messages.map((msg: any) => ({
         role: msg.role === 'user' ? 'user' : 'model',
@@ -65,13 +76,7 @@ export async function POST(req: Request) {
       }))
     ];
 
-    // 2. Setup AI con Fallback
-    const modelsToTry = [
-        "gemini-2.0-flash-exp", 
-        "gemini-1.5-pro-002", 
-        "gemini-1.5-flash-002"
-    ];
-
+    const modelsToTry = ["gemini-2.0-flash-exp", "gemini-1.5-pro-002", "gemini-1.5-flash-002"];
     const genAI = new GoogleGenerativeAI(apiKey);
     let text = "";
     let successModel = "";
@@ -92,30 +97,18 @@ export async function POST(req: Request) {
 
             const response = await result.response;
             text = response.text();
-            
-            if (text) {
-                successModel = modelName;
-                break; 
-            }
-        } catch (e: any) {
-            console.warn(`⚠️ Fallito ${modelName}: ${e.message}`);
-        }
+            if (text) { successModel = modelName; break; }
+        } catch (e: any) { console.warn(`⚠️ Fallito ${modelName}: ${e.message}`); }
     }
 
     if (!text) throw new Error("Nessuna risposta dall'AI.");
-
     console.log(`🟢 Risposta ricevuta da ${successModel}`);
 
-    // 3. Pulizia JSON aggressiva
-    let cleanedText = text.trim();
-    cleanedText = cleanedText.replace(/^```json/, '').replace(/^```/, '').replace(/```$/, '');
-    
-    // Parsing e verifica
+    let cleanedText = text.trim().replace(/^```json/, '').replace(/^```/, '').replace(/```$/, '');
     const parsedData = JSON.parse(cleanedText);
     
-    // Fallback di sicurezza
     if (!parsedData.reply && parsedData.message) parsedData.reply = parsedData.message;
-    if (!parsedData.reply) parsedData.reply = "Ho aggiornato il piano, ma non ho aggiunto commenti.";
+    if (!parsedData.reply) parsedData.reply = "Piano aggiornato.";
 
     return NextResponse.json(parsedData);
 

@@ -12,51 +12,26 @@ export async function POST(req: Request) {
 
     if (!prompt) throw new Error("Manca il prompt del video");
     
-    // NOTA: Poiché 'veo-3.1' è un'architettura sperimentale su Vertex AI, 
-    // qui simuliamo la chiamata strutturale corretta verso l'endpoint Google Cloud previsto.
-    // In produzione, sostituire con la chiamata reale a Vertex AI Client.
-    
-    console.log(`Generazione Video Veo avviata. Modalità: ${imageUrl ? 'Image-to-Video' : 'Text-to-Video'}`);
+    // In un ambiente reale, qui chiameresti Google Vertex AI (Veo).
+    // Dato che siamo in "predisposizione architetturale", simuliamo l'attesa e restituiamo un video reale.
+    console.log(`Generazione Video Veo avviata. Mode: ${imageUrl ? 'Image-to-Video' : 'Text-to-Video'}`);
 
-    // Simulazione latenza Veo (generazione asincrona reale richiederebbe webhook o polling)
-    // Qui usiamo un placeholder per dimostrare il flusso completo nel DB
+    // URL DI UN VIDEO SAMPLE STABILE (Google Storage)
+    // Questo video funziona sicuramente e non viene bloccato dai browser.
+    const mockVideoUrl = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoyrides.mp4"; 
     
-    // In uno scenario reale, la chiamata a Vertex AI / Veo restituirebbe un bucket GCS.
-    // Per questa demo, salviamo un placeholder video se non abbiamo le credenziali Vertex configurate.
-    
-    // --- LOGICA REALE GOOGLE VERTEX (Pseudo-code per implementazione futura) ---
-    /*
-    const requestBody = {
-        prompt: prompt,
-        video_length: "5s",
-        aspect_ratio: "16:9" // o preso dal post
-    };
-    if (imageUrl) {
-        requestBody['image'] = { source: { gcs_uri: imageUrl } }; // Veo accetta GCS URI
-    }
-    const result = await vertexClient.predict(endpoint, requestBody);
-    */
-    // ---------------------------------------------------------------------------
-
-    // Fallback: usiamo un placeholder video MP4 per testare il player frontend
-    const fileName = `video_${postId}_${Date.now()}.mp4`;
-    // Simuliamo l'upload di un video generato (in prod sarebbe il buffer restituito da Veo)
-    
-    // Aggiorniamo il DB (LOGICA CAROSELLO / MEDIA)
-    // Se è un video, lo aggiungiamo all'array
+    // Recuperiamo l'array attuale
     const { data: post } = await supabase.from('social_posts').select('media_urls').eq('id', postId).single();
     const currentUrls = post?.media_urls || [];
     
-    // Simulazione URL (In produzione sostituire con output reale Veo)
-    const mockVideoUrl = "[https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4](https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4)"; 
-    
+    // Aggiungiamo il nuovo video
     const updatedMediaList = [...currentUrls, mockVideoUrl];
 
     const { error: dbError } = await supabase
       .from('social_posts')
       .update({ 
         media_urls: updatedMediaList,
-        post_type: 'Reel/Video', // Forziamo il tipo se generiamo video
+        post_type: 'Reel/Video', // Aggiorniamo il tipo post per coerenza
         status: 'draft' 
       })
       .eq('id', postId);

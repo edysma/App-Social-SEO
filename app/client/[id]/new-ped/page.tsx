@@ -2,7 +2,6 @@
 
 import { useEffect, useState, useRef } from "react"
 import { useParams, useRouter } from "next/navigation"
-// Sostituiti i percorsi relativi con l'alias @/
 import { supabase } from "@/lib/supabaseClient"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -76,7 +75,7 @@ export default function NewPEDWizard() {
     }
   }, [messages])
 
-  // --- FUNZIONE HANDLER CHAT CORRETTA E DEBUGGATA ---
+  // --- FUNZIONE HANDLER CHAT ---
   async function handleSend() {
     if (!input.trim()) return
 
@@ -84,14 +83,11 @@ export default function NewPEDWizard() {
 
     const userMsg: Message = { role: 'user', content: input }
     
-    // Aggiorniamo lo stato immediatamente
     setMessages(prev => [...prev, userMsg])
     setInput("") 
     setLoading(true)
 
     try {
-      console.log("2. Chiamata fetch verso /api/strategist-chat..."); 
-
       const response = await fetch("/api/strategist-chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -102,16 +98,13 @@ export default function NewPEDWizard() {
         }),
       })
 
-      console.log("3. Risposta ricevuta, status:", response.status);
-
       const textResponse = await response.text();
-      console.log("4. Body risposta grezzo:", textResponse); 
-
+      
       let data;
       try {
           data = JSON.parse(textResponse);
       } catch (e) {
-          throw new Error(`Risposta non valida dal server: ${textResponse.substring(0, 50)}...`);
+          throw new Error(`Risposta non valida dal server.`);
       }
 
       if (!response.ok || data.error) {
@@ -122,15 +115,31 @@ export default function NewPEDWizard() {
         setMessages(prev => [...prev, { role: 'model', content: data.reply }])
       }
 
+      // MERGE INTELLIGENTE PER EVITARE PERDITA DI DATI (FIX ARRAY FORMATS)
       if (data.blueprint_update) {
-        setBlueprint(prev => ({
-          ...prev,
-          ...data.blueprint_update,
-          channels: {
-            ...prev.channels,
-            ...(data.blueprint_update.channels || {})
-          }
-        }))
+        setBlueprint(prev => {
+            const updatedChannels = { ...prev.channels }
+            
+            if (data.blueprint_update.channels) {
+                Object.keys(data.blueprint_update.channels).forEach((key) => {
+                    const k = key as keyof typeof updatedChannels;
+                    if (updatedChannels[k]) {
+                        updatedChannels[k] = {
+                            ...updatedChannels[k], 
+                            ...data.blueprint_update.channels[key] 
+                        }
+                    }
+                })
+            }
+
+            const { channels, ...otherUpdates } = data.blueprint_update;
+
+            return {
+                ...prev,
+                ...otherUpdates,
+                channels: updatedChannels
+            }
+        })
       }
 
       if (data.is_complete) {
@@ -148,26 +157,15 @@ export default function NewPEDWizard() {
     }
   }
 
-  // --- FUNZIONE FINALE: CREA PED + GENERA POST ---
-// --- Helper per sanitizzare le date ---
+  // --- HELPER FUNZIONE SAFEDATE (QUELLE CHE MANCAVA) ---
   function safeDate(dateStr: string | undefined, defaultDate: Date = new Date()): string {
       if (!dateStr) return defaultDate.toISOString();
-      
-      // Prova a parsare la data
       const d = new Date(dateStr);
-      
-      // Se è valida, restituisci ISO
-      if (!isNaN(d.getTime())) {
-          return d.toISOString();
-      }
-      
-      console.warn(`Data non valida rilevata: "${dateStr}". Uso fallback.`);
-      // Se non è valida (es. "15 dicembre"), usiamo la data di oggi/default per evitare crash
-      // In un'app reale potresti provare a parsare "15 dicembre" manualmente, ma per ora il fallback evita il blocco.
+      if (!isNaN(d.getTime())) return d.toISOString();
       return defaultDate.toISOString();
   }
 
-  // --- FUNZIONE FINALE: CREA PED + GENERA POST ---
+  // --- FUNZIONE FINALE ---
   async function handleFinalize() {
     setSaving(true)
     try {
@@ -177,9 +175,8 @@ export default function NewPEDWizard() {
         
         const totalPosts = Object.values(blueprint.channels).reduce((acc, curr) => acc + curr.count, 0)
 
-        // CALCOLO DATE SICURE
+        // Usiamo la funzione safeDate ora definita correttamente
         const startDateSafe = safeDate(blueprint.period.start, new Date());
-        // Se non c'è fine, mettiamo start + 30 giorni
         const defaultEnd = new Date(new Date(startDateSafe).getTime() + 30*24*60*60*1000);
         const endDateSafe = safeDate(blueprint.period.end, defaultEnd);
 
@@ -188,8 +185,8 @@ export default function NewPEDWizard() {
             .insert([{
                 client_id: params.id,
                 title: `PED Strategico ${new Date().toLocaleDateString()}`,
-                start_date: startDateSafe, // Usa la data pulita
-                end_date: endDateSafe,     // Usa la data pulita
+                start_date: startDateSafe,
+                end_date: endDateSafe,
                 objectives: [blueprint.objective],
                 channels: activeChannels,
                 posts_count: totalPosts || 5,
@@ -202,9 +199,13 @@ export default function NewPEDWizard() {
 
         setGeneratingPosts(true) 
         
+        // Passiamo channelBreakdown per la generazione precisa
         const genResponse = await fetch("/api/generate-ped", {
             method: "POST",
-            body: JSON.stringify({ pedId: newPed.id }),
+            body: JSON.stringify({ 
+                pedId: newPed.id,
+                channelBreakdown: blueprint.channels 
+            }),
         })
         
         const genData = await genResponse.json()
@@ -330,7 +331,8 @@ export default function NewPEDWizard() {
                                 {data.active && <Badge className="bg-slate-900 h-5 text-[10px]">{data.count} Post</Badge>}
                             </div>
                             <div className="text-xs text-slate-500">
-                                {data.formats.join(", ")}
+                                {/* SAFE RENDER */}
+                                {data.formats?.join(", ") || "Generico"}
                             </div>
                         </div>
                     ))}

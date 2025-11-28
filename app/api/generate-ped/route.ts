@@ -12,9 +12,9 @@ export async function POST(req: Request) {
     if (!process.env.GOOGLE_API_KEY) throw new Error("Manca API Key");
 
     const genAI = new GoogleGenerativeAI(process.env.GOOGLE_API_KEY);
-    const { pedId } = await req.json();
+    // Riceviamo channelBreakdown dal frontend
+    const { pedId, channelBreakdown } = await req.json();
 
-    // A. Recupera dati PED e BRAND KIT ESTESO
     const { data: ped, error: pedError } = await supabase
       .from("peds")
       .select(`*, clients (*, brand_kits (*))`)
@@ -25,114 +25,106 @@ export async function POST(req: Request) {
 
     const clientName = ped.clients.name;
     const objective = ped.objectives?.[0] || "Crescita";
-    
-    // ESTIARA I NUOVI DATI DEL BRAND KIT
     const brandKit = ped.clients.brand_kits?.[0] || {};
     const tone = brandKit.tone_of_voice || "Professionale";
-    const target = brandKit.target_audience || "Generale";
-    
-    const visualStyle = brandKit.visual_style || "Fotorealistico, alta definizione, luce naturale";
-    const productInfo = brandKit.product_info || "Nessuna info specifica";
-    
-    // Formattiamo le regole negative
-    const negativeRules = brandKit.negative_rules && brandKit.negative_rules.length > 0 
-        ? `VIETATO USARE: ${brandKit.negative_rules.join(", ")}` 
-        : "";
-    
-    // Formattiamo i golden samples
-    const goldenSamples = brandKit.golden_samples && brandKit.golden_samples.length > 0
-        ? `ISPIRATI A QUESTI ESEMPI DI STILE (Imita la struttura e il tono, non copiare il contenuto):\n"${brandKit.golden_samples.join('"\n"')}"`
-        : "";
+    const visualStyle = brandKit.visual_style || "Fotorealistico";
+    const negativeRules = brandKit.negative_rules?.length ? `VIETATO: ${brandKit.negative_rules.join(", ")}` : "";
+    const goldenSamples = brandKit.golden_samples?.length ? `ISPIRATI A: "${brandKit.golden_samples.join('"\n"')}"` : "";
 
-    // Preferenze PED
-    const requestedChannels = ped.channels && ped.channels.length > 0 ? ped.channels.join(", ") : "Instagram, Facebook";
-    const requestedCount = ped.posts_count || 5;
+    const startDate = new Date(ped.start_date);
+    const endDate = new Date(ped.end_date);
 
-    // B. Prompt Dinamico & Potenziato
-    const prompt = `
-      Agisci come Social Media Manager esperto.
-      Crea ESATTAMENTE ${requestedCount} post per il cliente "${clientName}".
-      
-      1. CONFIGURAZIONE:
-      - Canali: ${requestedChannels}
-      - Quantità: ${requestedCount} post
-      
-      2. STRATEGIA:
-      - Obiettivo: ${objective}
-      - Target: ${target}
-      - Tono di Voce: ${tone}
-      
-      3. CONOSCENZA DEL BRAND (Usa queste info!):
-      - Info Prodotti/Servizi: ${productInfo}
-      - ${negativeRules}
-      
-      4. STILE DI SCRITTURA (Golden Samples):
-      ${goldenSamples}
-      
-      5. REGOLE VISUAL (Per generatore immagini):
-      - Stile richiesto: ${visualStyle}
-      - Descrivi SOLO il soggetto visivo, luci, composizione.
-      - Prompt immagine sempre in INGLESE.
-      - VIETATO inserire testo/loghi nel prompt immagine.
-      
-      OUTPUT JSON (Array puro):
-      [
-        {
-          "scheduled_at": "YYYY-MM-DD",
-          "channel": "Canale", 
-          "post_type": "Image/Video/Carousel",
-          "copy_text": "Testo del post...",
-          "media_prompt": "Descrizione visiva in INGLESE..."
-        }
-      ]
-    `;
+    // COSTRUZIONE DEL PROMPT DETTAGLIATO BASATO SUL BREAKDOWN
+    let requestDetails = "";
+    let totalPostsCalculated = 0;
 
-    // C. Chiamata AI
-    const modelsToTry = [
-        "gemini-3-pro-preview", 
-        "gemini-2.5-flash-preview-09-2025", 
-        "gemini-2.0-flash-exp"
-    ];
-    
-    let text = "";
-    let success = false;
-
-    for (const modelName of modelsToTry) {
-        try {
-            const model = genAI.getGenerativeModel({ model: modelName });
-            const result = await model.generateContent(prompt);
-            const response = await result.response;
-            text = response.text();
-            if (text) { success = true; break; }
-        } catch (e: any) { console.log(`Skip ${modelName}:`, e.message); }
+    if (channelBreakdown) {
+        // Se abbiamo il breakdown dettagliato dal Wizard
+        Object.entries(channelBreakdown).forEach(([channel, data]: any) => {
+            if (data.active && data.count > 0) {
+                const formats = data.formats && data.formats.length > 0 ? data.formats.join("/") : "Feed";
+                requestDetails += `- ${data.count} post per ${channel} (Formati preferiti: ${formats})\n`;
+                totalPostsCalculated += data.count;
+            }
+        });
+    } else {
+        // Fallback se manca il breakdown (es. rigenerazione manuale futura)
+        requestDetails = `- Genera ${ped.posts_count || 5} post distribuiti sui canali attivi.`;
+        totalPostsCalculated = ped.posts_count || 5;
     }
 
-    if (!success) throw new Error("Tutti i modelli AI sono occupati.");
+    const prompt = `
+      Agisci come Social Media Manager per "${clientName}".
+      Genera ESATTAMENTE ${totalPostsCalculated} post seguendo QUESTA DISTRIBUZIONE TASSATIVA:
+      
+      ${requestDetails}
+      
+      STRATEGIA:
+      - Obiettivo: ${objective}
+      - Tono: ${tone}
+      - ${negativeRules}
+      
+      STILE (Golden Samples):
+      ${goldenSamples}
+      
+      OUTPUT RICHIESTO (JSON Array puro):
+      [
+        {
+          "channel": "Instagram/Facebook/LinkedIn/TikTok",
+          "post_type": "Specific format (es. Reel, Story, Feed)",
+          "copy_text": "Testo del post (Italiano)...",
+          "media_prompt": "Descrizione visiva (Inglese) per AI (${visualStyle})..."
+        }
+      ]
+      
+      IMPORTANTE:
+      - Rispettare esattamente il numero di post per canale richiesto.
+      - NON inserire date nel JSON.
+    `;
 
-    // D. Pulizia
-    let cleanedText = text.trim();
-    if (cleanedText.includes("```json")) cleanedText = cleanedText.split("```json")[1].split("```")[0].trim();
-    else if (cleanedText.includes("```")) cleanedText = cleanedText.split("```")[1].split("```")[0].trim();
+    // Chiamata AI
+    const modelsToTry = ["gemini-2.0-flash-exp", "gemini-1.5-pro-002", "gemini-1.5-flash-002"];
+    let text = "";
+    
+    for (const modelName of modelsToTry) {
+        try {
+            const model = genAI.getGenerativeModel({ model: modelName, generationConfig: { responseMimeType: "application/json" } });
+            const result = await model.generateContent(prompt);
+            text = result.response.text();
+            if (text) break;
+        } catch (e) { console.log(`Skip ${modelName}`); }
+    }
 
-    let posts = JSON.parse(cleanedText);
+    if (!text) throw new Error("AI non disponibile.");
 
-    if (posts.length > requestedCount) posts = posts.slice(0, requestedCount);
+    let cleanedText = text.trim().replace(/^```json/, '').replace(/^```/, '').replace(/```$/, '');
+    let postsContent = JSON.parse(cleanedText);
 
-    const postsToSave = posts.map((post: any) => ({
-      ped_id: pedId,
-      channel: post.channel,
-      post_type: post.post_type || "Image",
-      scheduled_at: post.scheduled_at,
-      copy_text: post.copy_text,
-      media_prompt: post.media_prompt,
-      status: 'draft',
-      media_urls: [] 
-    }));
+    // DISTRIBUZIONE MATEMATICA DATE
+    const totalDuration = endDate.getTime() - startDate.getTime();
+    const interval = postsContent.length > 1 ? totalDuration / (postsContent.length - 1) : 0;
+
+    const postsToSave = postsContent.map((post: any, index: number) => {
+        const postTime = startDate.getTime() + (interval * index);
+        const postDate = new Date(postTime);
+        postDate.setHours(10, 0, 0, 0); // Orario fisso 10:00
+
+        return {
+            ped_id: pedId,
+            channel: post.channel,
+            post_type: post.post_type || "Image",
+            scheduled_at: postDate.toISOString(),
+            copy_text: post.copy_text,
+            media_prompt: post.media_prompt,
+            status: 'draft',
+            media_urls: [] 
+        };
+    });
 
     const { error: saveError } = await supabase.from("social_posts").insert(postsToSave);
     if (saveError) throw saveError;
 
-    return NextResponse.json({ success: true, count: posts.length });
+    return NextResponse.json({ success: true, count: postsToSave.length });
 
   } catch (error: any) {
     return NextResponse.json({ error: error.message }, { status: 500 });
