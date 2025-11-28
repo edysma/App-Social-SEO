@@ -2,11 +2,12 @@
 
 import { useEffect, useState, useRef } from "react"
 import { useParams, useRouter } from "next/navigation"
-import { supabase } from "../../../../lib/supabaseClient"
-import { Button } from "../../../../components/ui/button"
-import { Card, CardContent, CardHeader, CardTitle } from "../../../../components/ui/card"
-import { Input } from "../../../../components/ui/input"
-import { Badge } from "../../../../components/ui/badge"
+// Sostituiti i percorsi relativi con l'alias @/
+import { supabase } from "@/lib/supabaseClient"
+import { Button } from "@/components/ui/button"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
+import { Input } from "@/components/ui/input"
+import { Badge } from "@/components/ui/badge"
 import { ArrowLeft, Send, Sparkles, Target, Calendar as CalendarIcon, CheckCircle2, Bot, User, Loader2 } from "lucide-react"
 
 // Definizione della struttura dati del "Blueprint" (Il Piano)
@@ -53,7 +54,7 @@ export default function NewPEDWizard() {
   const [blueprint, setBlueprint] = useState<Blueprint>(initialBlueprint)
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
-  const [generatingPosts, setGeneratingPosts] = useState(false) // Nuovo stato per feedback visuale
+  const [generatingPosts, setGeneratingPosts] = useState(false)
 
   const scrollRef = useRef<HTMLDivElement>(null)
 
@@ -75,17 +76,25 @@ export default function NewPEDWizard() {
     }
   }, [messages])
 
+  // --- FUNZIONE HANDLER CHAT CORRETTA E DEBUGGATA ---
   async function handleSend() {
     if (!input.trim()) return
 
-    const userMsg = { role: 'user' as const, content: input }
+    console.log("1. Inizio invio messaggio:", input); 
+
+    const userMsg: Message = { role: 'user', content: input }
+    
+    // Aggiorniamo lo stato immediatamente
     setMessages(prev => [...prev, userMsg])
-    setInput("")
+    setInput("") 
     setLoading(true)
 
     try {
+      console.log("2. Chiamata fetch verso /api/strategist-chat..."); 
+
       const response = await fetch("/api/strategist-chat", {
         method: "POST",
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           clientId: params.id,
           messages: [...messages, userMsg],
@@ -93,7 +102,21 @@ export default function NewPEDWizard() {
         }),
       })
 
-      const data = await response.json()
+      console.log("3. Risposta ricevuta, status:", response.status);
+
+      const textResponse = await response.text();
+      console.log("4. Body risposta grezzo:", textResponse); 
+
+      let data;
+      try {
+          data = JSON.parse(textResponse);
+      } catch (e) {
+          throw new Error(`Risposta non valida dal server: ${textResponse.substring(0, 50)}...`);
+      }
+
+      if (!response.ok || data.error) {
+          throw new Error(data.error || `Errore server: ${response.status}`);
+      }
 
       if (data.reply) {
         setMessages(prev => [...prev, { role: 'model', content: data.reply }])
@@ -114,31 +137,59 @@ export default function NewPEDWizard() {
         setBlueprint(prev => ({ ...prev, is_complete: true }))
       }
 
-    } catch (e) {
-      alert("Errore di connessione con il cervello AI")
+    } catch (e: any) {
+      console.error("❌ ERRORE FRONTEND:", e);
+      setMessages(prev => [...prev, { 
+          role: 'model', 
+          content: `⚠️ Errore di comunicazione: ${e.message}` 
+      }]);
+    } finally {
+      setLoading(false)
     }
-    setLoading(false)
+  }
+
+  // --- FUNZIONE FINALE: CREA PED + GENERA POST ---
+// --- Helper per sanitizzare le date ---
+  function safeDate(dateStr: string | undefined, defaultDate: Date = new Date()): string {
+      if (!dateStr) return defaultDate.toISOString();
+      
+      // Prova a parsare la data
+      const d = new Date(dateStr);
+      
+      // Se è valida, restituisci ISO
+      if (!isNaN(d.getTime())) {
+          return d.toISOString();
+      }
+      
+      console.warn(`Data non valida rilevata: "${dateStr}". Uso fallback.`);
+      // Se non è valida (es. "15 dicembre"), usiamo la data di oggi/default per evitare crash
+      // In un'app reale potresti provare a parsare "15 dicembre" manualmente, ma per ora il fallback evita il blocco.
+      return defaultDate.toISOString();
   }
 
   // --- FUNZIONE FINALE: CREA PED + GENERA POST ---
   async function handleFinalize() {
     setSaving(true)
     try {
-        // 1. Calcolo dati per il DB
         const activeChannels = Object.entries(blueprint.channels)
             .filter(([_, data]) => data.active)
             .map(([key]) => key)
         
         const totalPosts = Object.values(blueprint.channels).reduce((acc, curr) => acc + curr.count, 0)
 
-        // 2. Creo il contenitore PED
+        // CALCOLO DATE SICURE
+        const startDateSafe = safeDate(blueprint.period.start, new Date());
+        // Se non c'è fine, mettiamo start + 30 giorni
+        const defaultEnd = new Date(new Date(startDateSafe).getTime() + 30*24*60*60*1000);
+        const endDateSafe = safeDate(blueprint.period.end, defaultEnd);
+
         const { data: newPed, error } = await supabase
             .from('peds')
             .insert([{
                 client_id: params.id,
                 title: `PED Strategico ${new Date().toLocaleDateString()}`,
-                start_date: blueprint.period.start || new Date().toISOString(),
-                end_date: blueprint.period.end || new Date(Date.now() + 30*24*60*60*1000).toISOString(),
+                start_date: startDateSafe, // Usa la data pulita
+                end_date: endDateSafe,     // Usa la data pulita
                 objectives: [blueprint.objective],
                 channels: activeChannels,
                 posts_count: totalPosts || 5,
@@ -149,8 +200,7 @@ export default function NewPEDWizard() {
 
         if (error) throw error
 
-        // 3. AUTO-START: Chiamo subito l'AI per generare i post
-        setGeneratingPosts(true) // Aggiorno UI per dire "Sto generando i post..."
+        setGeneratingPosts(true) 
         
         const genResponse = await fetch("/api/generate-ped", {
             method: "POST",
@@ -160,11 +210,9 @@ export default function NewPEDWizard() {
         const genData = await genResponse.json()
         
         if (!genData.success) {
-            // Se l'AI fallisce, avvisiamo ma portiamo comunque all'editor vuoto
             alert("PED creato, ma errore nella generazione automatica post: " + genData.error)
         }
 
-        // 4. Porto l'utente all'editor (che ora sarà pieno di post!)
         router.push(`/ped/${newPed.id}`)
 
     } catch (e: any) {
@@ -177,7 +225,7 @@ export default function NewPEDWizard() {
   return (
     <div className="flex h-screen bg-slate-50 overflow-hidden">
       
-      {/* CHAT */}
+      {/* COLONNA SINISTRA: CHAT */}
       <div className="w-[60%] flex flex-col border-r border-slate-200 bg-white">
         <header className="p-4 border-b flex items-center gap-3 bg-white z-10">
             <Button variant="ghost" size="sm" onClick={() => router.back()}><ArrowLeft className="h-4 w-4" /></Button>
@@ -209,14 +257,32 @@ export default function NewPEDWizard() {
         </div>
 
         <div className="p-4 border-t bg-white">
-            <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); handleSend(); }}>
-                <Input placeholder="Scrivi qui..." value={input} onChange={e => setInput(e.target.value)} className="flex-1" autoFocus />
-                <Button type="submit" disabled={loading || !input.trim()} className="bg-violet-600 hover:bg-violet-700"><Send className="h-4 w-4" /></Button>
-            </form>
+            <div className="flex gap-2">
+                <Input 
+                    placeholder="Scrivi qui..." 
+                    value={input} 
+                    onChange={e => setInput(e.target.value)} 
+                    className="flex-1" 
+                    onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                            e.preventDefault();
+                            if (!loading) handleSend();
+                        }
+                    }}
+                    autoFocus 
+                />
+                <Button 
+                    onClick={handleSend} 
+                    disabled={loading || !input.trim()} 
+                    className="bg-violet-600 hover:bg-violet-700"
+                >
+                    {loading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                </Button>
+            </div>
         </div>
       </div>
 
-      {/* BLUEPRINT */}
+      {/* COLONNA DESTRA: BLUEPRINT */}
       <div className="w-[40%] bg-slate-50 p-6 overflow-y-auto border-l border-slate-200">
         <div className="sticky top-0 z-10 pb-4 bg-slate-50">
             <h2 className="text-sm font-bold text-slate-500 uppercase tracking-wider mb-2">Piano in costruzione</h2>

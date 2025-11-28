@@ -8,38 +8,56 @@ const supabase = createClient(
 );
 
 export async function POST(req: Request) {
+  console.log("🔵 API STRATEGIST CHIAMATA");
+
   try {
-    if (!process.env.GOOGLE_API_KEY) throw new Error("Manca API Key");
+    const apiKey = process.env.GOOGLE_API_KEY;
+    if (!apiKey) throw new Error("Manca GOOGLE_API_KEY");
 
     const { clientId, messages, currentBlueprint } = await req.json();
-    const genAI = new GoogleGenerativeAI(process.env.GOOGLE_API_KEY);
+    
+    // 1. Definiamo lo SCHEMA JSON RIGIDO nel System Prompt
+    let baseInstruction = `
+      Sei un AI Strategist esperto di Social Media Marketing.
+      
+      IL TUO OBIETTIVO:
+      Intervistare l'utente per compilare un "Blueprint" strategico.
+      
+      FORMATO RISPOSTA OBBLIGATORIO (JSON):
+      Devi rispondere SEMPRE E SOLO con un oggetto JSON valido contenente queste due chiavi:
+      
+      {
+        "reply": "Qui scrivi la tua risposta colloquiale all'utente.",
+        "blueprint_update": { 
+           // Qui inserisci SOLO i campi del blueprint che sono cambiati.
+        },
+        "is_complete": false 
+      }
 
-    // 1. Recupera Persona
-    const { data: clientData } = await supabase
-      .from('clients')
-      .select('ai_persona')
-      .eq('id', clientId)
-      .single();
+      REGOLE CRITICHE PER I DATI:
+      1. DATE: Se l'utente dice una data (es. "metà dicembre", "15 dicembre", "Natale"), devi convertirla nel formato ISO 8601: "YYYY-MM-DD" (es. "2024-12-15").
+         - È VIETATO inserire testo libero nei campi "period.start" o "period.end". Solo date valide.
+      2. FORMATI: "formats" deve essere un array di stringhe (es. ["reel", "carousel"]).
+      
+      NON aggiungere markdown (niente \`\`\`json). Solo il JSON puro.
+    `;
 
-    const personaKey = clientData?.ai_persona || 'generalist';
+    // Tentiamo di recuperare info aggiuntive sul tono di voce dal DB
+    try {
+        const { data: clientData } = await supabase.from('clients').select('ai_persona').eq('id', clientId).single();
+        const personaKey = clientData?.ai_persona || 'generalist';
+        const { data: promptData } = await supabase.from('system_prompts').select('content').eq('key', personaKey).single();
+        if (promptData?.content) {
+            baseInstruction += `\n\nDETTAGLI PERSONA AGGIUNTIVI:\n${promptData.content}`;
+        }
+    } catch (e) { console.warn("⚠️ Fallback prompt"); }
 
-    const { data: promptData } = await supabase
-      .from('system_prompts')
-      .select('content')
-      .eq('key', personaKey)
-      .single();
-
-    const defaultPrompt = "Sei un assistente marketing. Rispondi in JSON.";
-    const systemInstructionText = promptData?.content || defaultPrompt;
-
-    // 2. History
     const chatHistory = [
       {
         role: "user",
         parts: [{ text: `SYSTEM CONTEXT:
         - Blueprint Attuale: ${JSON.stringify(currentBlueprint)}
-        - ISTRUZIONE: Rispondi SEMPRE in JSON.
-        - NON usare markdown.` }]
+        - RISPONDI ESCLUSIVAMENTE IN JSON SEGUENDO LO SCHEMA INDICATO.` }]
       },
       ...messages.map((msg: any) => ({
         role: msg.role === 'user' ? 'user' : 'model',
@@ -47,41 +65,62 @@ export async function POST(req: Request) {
       }))
     ];
 
-    // 3. Logica AI con FIX SUI TIPI
-    const modelsToTry = ["gemini-1.5-flash", "gemini-pro"];
+    // 2. Setup AI con Fallback
+    const modelsToTry = [
+        "gemini-2.0-flash-exp", 
+        "gemini-1.5-pro-002", 
+        "gemini-1.5-flash-002"
+    ];
+
+    const genAI = new GoogleGenerativeAI(apiKey);
     let text = "";
-    let success = false;
+    let successModel = "";
 
     for (const modelName of modelsToTry) {
         try {
+            console.log(`🤖 Tentativo con: ${modelName}...`);
             const model = genAI.getGenerativeModel({ 
                 model: modelName,
-                // FIX: Specifichiamo esplicitamente il ruolo 'system' per risolvere l'errore TS2322
-                systemInstruction: { 
-                    role: 'system', 
-                    parts: [{ text: systemInstructionText }] 
-                },
+                systemInstruction: { role: 'system', parts: [{ text: baseInstruction }] },
                 generationConfig: { responseMimeType: "application/json" }
             });
-            
-            const result = await model.generateContent({ contents: chatHistory });
+
+            const result: any = await Promise.race([
+                model.generateContent({ contents: chatHistory }),
+                new Promise((_, reject) => setTimeout(() => reject(new Error("Timeout")), 15000))
+            ]);
+
             const response = await result.response;
             text = response.text();
-            if (text) { success = true; break; }
-        } catch (e) { console.log(`Skip ${modelName}`); }
+            
+            if (text) {
+                successModel = modelName;
+                break; 
+            }
+        } catch (e: any) {
+            console.warn(`⚠️ Fallito ${modelName}: ${e.message}`);
+        }
     }
 
-    if (!success) throw new Error("AI non risponde.");
+    if (!text) throw new Error("Nessuna risposta dall'AI.");
 
-    // 4. Pulizia
+    console.log(`🟢 Risposta ricevuta da ${successModel}`);
+
+    // 3. Pulizia JSON aggressiva
     let cleanedText = text.trim();
     cleanedText = cleanedText.replace(/^```json/, '').replace(/^```/, '').replace(/```$/, '');
-    const parsedResponse = JSON.parse(cleanedText);
+    
+    // Parsing e verifica
+    const parsedData = JSON.parse(cleanedText);
+    
+    // Fallback di sicurezza
+    if (!parsedData.reply && parsedData.message) parsedData.reply = parsedData.message;
+    if (!parsedData.reply) parsedData.reply = "Ho aggiornato il piano, ma non ho aggiunto commenti.";
 
-    return NextResponse.json(parsedResponse);
+    return NextResponse.json(parsedData);
 
   } catch (error: any) {
-    console.error("Errore Strategist:", error);
-    return NextResponse.json({ reply: "Errore tecnico AI.", blueprint_update: {} });
+    console.error("🔥 ERRORE SERVER:", error);
+    return NextResponse.json({ error: error.message }, { status: 500 });
   }
 }
