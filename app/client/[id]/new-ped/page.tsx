@@ -165,7 +165,7 @@ export default function NewPEDWizard() {
       return defaultDate.toISOString();
   }
 
-  // --- FUNZIONE FINALE ---
+
   async function handleFinalize() {
     setSaving(true)
     try {
@@ -175,7 +175,6 @@ export default function NewPEDWizard() {
         
         const totalPosts = Object.values(blueprint.channels).reduce((acc, curr) => acc + curr.count, 0)
 
-        // Usiamo la funzione safeDate ora definita correttamente
         const startDateSafe = safeDate(blueprint.period.start, new Date());
         const defaultEnd = new Date(new Date(startDateSafe).getTime() + 30*24*60*60*1000);
         const endDateSafe = safeDate(blueprint.period.end, defaultEnd);
@@ -190,7 +189,8 @@ export default function NewPEDWizard() {
                 objectives: [blueprint.objective],
                 channels: activeChannels,
                 posts_count: totalPosts || 5,
-                status: 'draft'
+                status: 'draft',
+                chat_transcript: messages // <--- SALVIAMO LA CHAT QUI
             }])
             .select()
             .single()
@@ -199,7 +199,6 @@ export default function NewPEDWizard() {
 
         setGeneratingPosts(true) 
         
-        // Passiamo channelBreakdown per la generazione precisa
         const genResponse = await fetch("/api/generate-ped", {
             method: "POST",
             body: JSON.stringify({ 

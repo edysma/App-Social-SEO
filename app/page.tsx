@@ -1,6 +1,7 @@
+import Link from "next/link"
 import { Card, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
-import { Button } from "@/components/ui/button" // <--- Ora è al posto giusto!
-import { Users, LayoutDashboard, Settings, LogOut } from "lucide-react"
+import { Button } from "@/components/ui/button" 
+import { Users, LayoutDashboard, Settings, LogOut, FileText } from "lucide-react"
 import { NewClientModal } from "../components/NewClientModal"
 import { ClientList } from "../components/ClientList"
 
@@ -29,6 +30,16 @@ export default function AgencyDashboard() {
             <Settings className="h-4 w-4" />
             Impostazioni
           </Button>
+          
+          {/* NUOVO PULSANTE LOGS */}
+          <div className="pt-4 mt-4 border-t border-slate-100">
+             <Link href="/logs" className="w-full">
+                <Button variant="ghost" className="w-full justify-start gap-2 text-amber-600 hover:text-amber-700 hover:bg-amber-50">
+                    <FileText className="h-4 w-4" />
+                    Debug Logs
+                </Button>
+             </Link>
+          </div>
         </nav>
 
         <div className="p-4 border-t border-slate-100">
@@ -47,7 +58,6 @@ export default function AgencyDashboard() {
         </header>
 
         <div className="p-8 space-y-8">
-          {/* STATISTICHE RAPIDE */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
             <Card>
               <CardHeader className="pb-2">
@@ -69,7 +79,6 @@ export default function AgencyDashboard() {
             </Card>
           </div>
 
-          {/* LISTA CLIENTI RECENTI */}
           <div className="space-y-4">
             <h3 className="text-lg font-medium text-slate-900">Clienti Recenti</h3>
             <ClientList />

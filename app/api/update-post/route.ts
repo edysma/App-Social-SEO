@@ -8,39 +8,48 @@ const supabase = createClient(
 
 export async function POST(req: Request) {
   try {
-    // Riceviamo TUTTI i parametri dal frontend
-    const { postId, copyText, mediaPrompt, channel, postType, mediaUrls } = await req.json();
+    const { postId, ...updates } = await req.json();
 
-    // Costruiamo l'oggetto di aggiornamento dinamico
-    // Inseriamo solo i campi che sono stati effettivamente passati (non undefined)
-    const updates: any = {
-        updated_at: new Date().toISOString(),
+    // 1. Recupera lo stato attuale PRIMA della modifica
+    const { data: currentPost } = await supabase.from('social_posts').select('*').eq('id', postId).single();
+
+    if (!currentPost) throw new Error("Post non trovato");
+
+    // 2. Crea snapshot COMPLETO per la cronologia
+    const historyEntry = {
+        timestamp: new Date().toISOString(),
+        copy_text: currentPost.copy_text,
+        media_prompt: currentPost.media_prompt,
+        media_urls: currentPost.media_urls, // <--- ORA SALVIAMO ANCHE LE IMMAGINI
+        post_type: currentPost.post_type,   // <--- E IL FORMATO
+        channel: currentPost.channel,
+        reason: "Modifica manuale"
     };
 
-    if (copyText !== undefined) updates.copy_text = copyText;
-    if (mediaPrompt !== undefined) updates.media_prompt = mediaPrompt;
-    
-    // NUOVI CAMPI: Salviamo canale e formato
-    if (channel !== undefined) updates.channel = channel;
-    if (postType !== undefined) updates.post_type = postType;
-    
-    // NUOVI CAMPI: Salviamo l'array di immagini
-    // IMPORTANTE: Scriviamo solo su 'media_urls' (la nuova colonna JSONB/Array)
-    // Non tocchiamo 'media_url' per evitare l'errore "Column not found"
-    if (mediaUrls !== undefined) {
-        updates.media_urls = mediaUrls;
-    }
+    // 3. Gestione array history (Max 10 versioni)
+    const currentHistory = Array.isArray(currentPost.edit_history) ? currentPost.edit_history : [];
+    const newHistory = [historyEntry, ...currentHistory].slice(0, 10);
 
-    const { error } = await supabase
-      .from('social_posts')
-      .update(updates)
-      .eq('id', postId);
+    const finalUpdates = {
+        ...updates,
+        updated_at: new Date().toISOString(),
+        edit_history: newHistory
+    };
+
+    // 4. Aggiornamento e restituzione del nuovo stato
+    const { data: updatedPost, error } = await supabase
+        .from('social_posts')
+        .update(finalUpdates)
+        .eq('id', postId)
+        .select()
+        .single();
 
     if (error) throw error;
 
-    return NextResponse.json({ success: true });
+    return NextResponse.json({ success: true, post: updatedPost });
+
   } catch (error: any) {
-    console.error("Errore Update:", error);
+    console.error("Update Error:", error);
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 }
