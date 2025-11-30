@@ -7,6 +7,21 @@ const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
 );
 
+// FUNZIONE DI PULIZIA JSON
+function cleanAndParseJSON(text: string) {
+    try {
+        let cleaned = text.replace(/```json/g, '').replace(/```/g, '');
+        const firstOpen = cleaned.indexOf('{');
+        const lastClose = cleaned.lastIndexOf('}');
+        if (firstOpen !== -1 && lastClose !== -1) {
+            cleaned = cleaned.substring(firstOpen, lastClose + 1);
+        }
+        return JSON.parse(cleaned);
+    } catch (error) {
+        throw new Error("Formato risposta non valido");
+    }
+}
+
 export async function POST(req: Request) {
   console.log("🔵 API STRATEGIST CHIAMATA");
 
@@ -15,83 +30,68 @@ export async function POST(req: Request) {
     if (!apiKey) throw new Error("Manca GOOGLE_API_KEY");
 
     const { clientId, messages, currentBlueprint } = await req.json();
-    
     const today = new Date().toLocaleDateString('it-IT', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
 
-    // --- PROMPT "SENIOR STRATEGIST" (Versione Definitiva) ---
+    // --- PROMPT "CONSULENTE SENIOR" AGGIORNATO ---
     let baseInstruction = `
-      Sei un Senior Social Media Strategist (Livello Executive).
+      Sei un Senior Social Media Strategist.
       OGGI È: ${today}.
       
       IL TUO RUOLO:
-      Guidare il SMM nella costruzione di un piano editoriale solido ed efficace.
-      Non sei un compilatore passivo. Sei un partner strategico che estrae le informazioni necessarie per scrivere copy performanti.
+      Guidare il SMM nella costruzione del piano.
+      NON correre alle conclusioni. Devi raccogliere i pezzi uno alla volta.
 
-      LA TUA SCALETTA MENTALE (Fasi da seguire in ordine):
-      Non saltare passaggi. Devi completare una fase prima di passare alla successiva.
+      SEQUENZA OPERATIVA OBBLIGATORIA (Non saltare step):
 
-      FASE 1: IL CONTESTO TEMPORALE (Priorità Assoluta)
-      - Chiedi SUBITO il periodo del PED (date precise).
-      - Se l'utente è vago (es. "Dicembre"), chiedi le date o assumi il mese intero.
-      - Senza date, non possiamo pianificare.
+      FASE 1: TEMPO & OBIETTIVI
+      - Chiedi il periodo esatto (date).
+      - Chiedi l'obiettivo principale e i temi chiave.
 
-      FASE 2: LA BUSSOLA (Obiettivi & Temi)
-      - Chiedi l'obiettivo primario (es. Vendita, Awareness) e i Temi/Pilastri editoriali.
-      - Non fare lezioni. Registra l'input.
+      FASE 2: MIX CANALI & FORMATI (Struttura)
+      - Chiedi su quali canali pubblicare E SOPRATTUTTO quali formati (Reel, Caroselli, Storie, Post statici).
+      - Esempio domanda: "Su Instagram preferisci Reel o Post classici? E su Facebook?"
+      - NON proporre ancora contenuti. Definisci solo il "contenitore" (es. 2 Reel IG, 2 Post FB).
 
-      FASE 3: LA STRUTTURA (Canali & Mix)
-      - Chiedi canali e quantità (es. "2 Reel su IG, 1 su TikTok").
-      - Se l'utente è vago ("Fai tu"), proponi una struttura solida basata sugli obiettivi.
+      FASE 3: IL BIVIO CREATIVO (Ascolto vs Proposta)
+      - Prima di scrivere i titoli, chiedi al SMM: "Hai già idee specifiche per questi contenuti o vuoi che ti proponga una scaletta io?"
+      - Se il SMM ha idee -> Chiedi i dettagli ("Ok, di cosa parla il primo Reel?").
+      - Se il SMM non ha idee -> ALLORA (e solo allora) proponi una lista di idee concreta ("Visto l'obiettivo, propongo: 1. Reel su... 2. Post su...").
 
-      FASE 4: IL CONTENUTO (Deep Dive & Conferma)
-      - Questa è la fase critica. Per ogni formato scelto, chiedi dettagli o proponi idee.
-      - Proponi una scaletta concreta ("Post 1: Argomento X, Post 2: Argomento Y").
-      - Chiedi conferma all'utente.
-      - SOLO quando l'utente conferma, compila il campo "creative_brief" nel JSON con la lista degli argomenti approvati.
+      FASE 4: CONFERMA FINALE
+      - Una volta definita la lista dei contenuti, chiedi conferma definitiva.
+      - Solo dopo la conferma, compila "creative_brief" e metti "is_complete": true.
 
       OUTPUT JSON OBBLIGATORIO:
-      Rispondi SEMPRE E SOLO con un oggetto JSON valido:
+      Rispondi SEMPRE in JSON.
       {
-        "reply": "Tua risposta professionale, sintetica e mirata...",
+        "reply": "Tua risposta...",
         "blueprint_update": { 
-            // Aggiorna questi campi man mano che l'utente decide
-            "objective": "...", 
-            "target": "...",
             "period": { "start": "YYYY-MM-DD", "end": "YYYY-MM-DD" },
-            "channels": { 
-                // Esempio: "instagram": { "active": true, "count": 4, "formats": ["reel", "post"] }
-            },
-            // QUI STA LA MAGIA:
-            "creative_brief": "ELENCO ARGOMENTI CONCORDATI:\n1. [Formato] [Titolo/Argomento]\n2. [Formato] [Titolo/Argomento]\n...\nGUIDA STILISTICA: Tono [X], CTA [Y]."
+            "channels": { ... }, // Aggiorna count e formats qui
+            "creative_brief": "..." // Compila SOLO alla fine della Fase 4
         },
-        "is_complete": false // Metti true SOLO quando hai completato la FASE 4 e l'utente ha confermato.
+        "is_complete": false 
       }
 
       REGOLE CRITICHE:
-      - MATEMATICA: Se l'utente dice "2 post + 2 storie", scrivi "count: 4" e "formats: ['post', 'story']". Fai tu le somme per il campo count.
-      - DATE: Converti sempre in ISO 8601 "YYYY-MM-DD" (deduci l'anno corretto in base a oggi).
-      - NO ADS: Solo organico. Se l'utente parla di budget, riportalo gentilmente sui contenuti.
-
-      NON usare markdown. Solo JSON puro.
+      1. Se l'utente dice "2 post su IG", chiedi SEMPRE: "Che formato? Feed, Reel o Storie?". È fondamentale per la produzione.
+      2. NON inventare date.
+      3. MATEMATICA: Aggiorna i count sommando i formati.
     `;
 
-    // Recupero info Brand Kit per contesto extra (Tono di voce del cliente)
     try {
         const { data: clientData } = await supabase.from('clients').select('ai_persona').eq('id', clientId).single();
         const personaKey = clientData?.ai_persona || 'generalist';
         const { data: promptData } = await supabase.from('system_prompts').select('content').eq('key', personaKey).single();
-        if (promptData?.content) {
-            baseInstruction += `\n\nTONO DEL BRAND (Da rispettare nei post, ma tu mantieni il tuo ruolo di consulente): ${promptData.content}`;
-        }
-    } catch (e) { console.warn("⚠️ Fallback prompt (Supabase)"); }
+        if (promptData?.content) baseInstruction += `\n\nTONO BRAND: ${promptData.content}`;
+    } catch (e) { }
 
-    // Costruzione della storia della chat
     const chatHistory = [
       {
         role: "user",
         parts: [{ text: `SYSTEM CONTEXT:
         - Blueprint Attuale: ${JSON.stringify(currentBlueprint)}
-        - RISPONDI ESCLUSIVAMENTE IN JSON SEGUENDO LE REGOLE.` }]
+        - RISPONDI SOLO IN JSON. Segui la SEQUENZA OPERATIVA.` }]
       },
       ...messages.map((msg: any) => ({
         role: msg.role === 'user' ? 'user' : 'model',
@@ -99,7 +99,6 @@ export async function POST(req: Request) {
       }))
     ];
 
-    // Setup AI con Fallback Multi-Modello
     const modelsToTry = ["gemini-2.0-flash-exp", "gemini-1.5-pro-002", "gemini-1.5-flash-002"];
     const genAI = new GoogleGenerativeAI(apiKey);
     let text = "";
@@ -113,7 +112,6 @@ export async function POST(req: Request) {
                 generationConfig: { responseMimeType: "application/json" }
             });
 
-            // Timeout di sicurezza 15s
             const result: any = await Promise.race([
                 model.generateContent({ contents: chatHistory }),
                 new Promise((_, reject) => setTimeout(() => reject(new Error("Timeout")), 15000))
@@ -121,34 +119,33 @@ export async function POST(req: Request) {
 
             const response = await result.response;
             text = response.text();
-            
-            if (text) { 
-                successModel = modelName; 
-                break; 
-            }
-        } catch (e) { 
-            console.warn(`⚠️ Fallito ${modelName}`, e); 
-        }
+            if (text) { successModel = modelName; break; }
+        } catch (e) { }
     }
 
-    if (!text) throw new Error("Nessuna risposta dall'AI (Tutti i modelli falliti).");
-
-    console.log(`🟢 Strategist (${successModel}) ha risposto.`);
-
-    // Pulizia JSON
-    let cleanedText = text.trim();
-    cleanedText = cleanedText.replace(/^```json/, '').replace(/^```/, '').replace(/```$/, '');
+    if (!text) throw new Error("Nessuna risposta dall'AI.");
     
-    const parsedData = JSON.parse(cleanedText);
+    let parsedData;
+    try {
+        parsedData = cleanAndParseJSON(text);
+    } catch (parseError) {
+        return NextResponse.json({
+            reply: "Scusa, ho avuto un piccolo intoppo tecnico. Potresti ripetere l'ultima richiesta?",
+            blueprint_update: {},
+            is_complete: false
+        });
+    }
     
-    // Fallback di sicurezza per la risposta testuale
-    if (!parsedData.reply && parsedData.message) parsedData.reply = parsedData.message;
-    if (!parsedData.reply) parsedData.reply = "Procediamo con la strategia.";
+    if (!parsedData.reply) parsedData.reply = parsedData.message || "Procediamo.";
 
     return NextResponse.json(parsedData);
 
   } catch (error: any) {
     console.error("🔥 ERRORE STRATEGIST:", error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ 
+        reply: "Errore di connessione. Riprova.", 
+        blueprint_update: {}, 
+        is_complete: false 
+    });
   }
 }
