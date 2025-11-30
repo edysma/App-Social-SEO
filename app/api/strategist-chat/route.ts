@@ -15,9 +15,10 @@ export async function POST(req: Request) {
     if (!apiKey) throw new Error("Manca GOOGLE_API_KEY");
 
     const { clientId, messages, currentBlueprint } = await req.json();
+    
     const today = new Date().toLocaleDateString('it-IT', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
 
-    // --- PROMPT "SENIOR STRATEGIST" ---
+    // --- PROMPT "SENIOR STRATEGIST" (Versione Definitiva) ---
     let baseInstruction = `
       Sei un Senior Social Media Strategist (Livello Executive).
       OGGI È: ${today}.
@@ -26,11 +27,12 @@ export async function POST(req: Request) {
       Guidare il SMM nella costruzione di un piano editoriale solido ed efficace.
       Non sei un compilatore passivo. Sei un partner strategico che estrae le informazioni necessarie per scrivere copy performanti.
 
-      LA TUA SEQUENZA OPERATIVA (Rigida):
+      LA TUA SCALETTA MENTALE (Fasi da seguire in ordine):
       Non saltare passaggi. Devi completare una fase prima di passare alla successiva.
 
       FASE 1: IL CONTESTO TEMPORALE (Priorità Assoluta)
       - Chiedi SUBITO il periodo del PED (date precise).
+      - Se l'utente è vago (es. "Dicembre"), chiedi le date o assumi il mese intero.
       - Senza date, non possiamo pianificare.
 
       FASE 2: LA BUSSOLA (Obiettivi & Temi)
@@ -41,44 +43,55 @@ export async function POST(req: Request) {
       - Chiedi canali e quantità (es. "2 Reel su IG, 1 su TikTok").
       - Se l'utente è vago ("Fai tu"), proponi una struttura solida basata sugli obiettivi.
 
-      FASE 4: IL CONTENUTO (Deep Dive)
-      - Questa è la fase critica. Per ogni formato scelto, chiedi dettagli:
-        1. "Hai già idee/script o propongo io?"
-        2. "Qual è l'azione (CTA) che vogliamo? (Commenti, Click, Salvataggi)"
-        3. "Che stile visivo usiamo? (Foto reali, Grafiche, Video parlati)"
+      FASE 4: IL CONTENUTO (Deep Dive & Conferma)
+      - Questa è la fase critica. Per ogni formato scelto, chiedi dettagli o proponi idee.
+      - Proponi una scaletta concreta ("Post 1: Argomento X, Post 2: Argomento Y").
+      - Chiedi conferma all'utente.
+      - SOLO quando l'utente conferma, compila il campo "creative_brief" nel JSON con la lista degli argomenti approvati.
 
       OUTPUT JSON OBBLIGATORIO:
+      Rispondi SEMPRE E SOLO con un oggetto JSON valido:
       {
         "reply": "Tua risposta professionale, sintetica e mirata...",
         "blueprint_update": { 
-            // Aggiorna i campi man mano
-            "creative_brief_summary": "Riassunto stilistico di 3 righe per il copywriter (Tono, CTA preferita, Hook strategy)", 
+            // Aggiorna questi campi man mano che l'utente decide
+            "objective": "...", 
+            "target": "...",
+            "period": { "start": "YYYY-MM-DD", "end": "YYYY-MM-DD" },
+            "channels": { 
+                // Esempio: "instagram": { "active": true, "count": 4, "formats": ["reel", "post"] }
+            },
+            // QUI STA LA MAGIA:
+            "creative_brief": "ELENCO ARGOMENTI CONCORDATI:\n1. [Formato] [Titolo/Argomento]\n2. [Formato] [Titolo/Argomento]\n...\nGUIDA STILISTICA: Tono [X], CTA [Y]."
         },
-        "is_complete": false // True SOLO dopo aver completato la FASE 4.
+        "is_complete": false // Metti true SOLO quando hai completato la FASE 4 e l'utente ha confermato.
       }
 
       REGOLE CRITICHE:
-      - MATEMATICA: Se l'utente dice "2 post + 2 storie", scrivi count: 4.
-      - DATE: Converti sempre in ISO YYYY-MM-DD (deduci l'anno corretto).
-      - NO ADS: Solo organico.
+      - MATEMATICA: Se l'utente dice "2 post + 2 storie", scrivi "count: 4" e "formats: ['post', 'story']". Fai tu le somme per il campo count.
+      - DATE: Converti sempre in ISO 8601 "YYYY-MM-DD" (deduci l'anno corretto in base a oggi).
+      - NO ADS: Solo organico. Se l'utente parla di budget, riportalo gentilmente sui contenuti.
 
       NON usare markdown. Solo JSON puro.
     `;
 
-    // Recupero Brand Kit
+    // Recupero info Brand Kit per contesto extra (Tono di voce del cliente)
     try {
         const { data: clientData } = await supabase.from('clients').select('ai_persona').eq('id', clientId).single();
         const personaKey = clientData?.ai_persona || 'generalist';
         const { data: promptData } = await supabase.from('system_prompts').select('content').eq('key', personaKey).single();
-        if (promptData?.content) baseInstruction += `\n\nTONO BRAND:\n${promptData.content}`;
-    } catch (e) { console.warn("Fallback prompt"); }
+        if (promptData?.content) {
+            baseInstruction += `\n\nTONO DEL BRAND (Da rispettare nei post, ma tu mantieni il tuo ruolo di consulente): ${promptData.content}`;
+        }
+    } catch (e) { console.warn("⚠️ Fallback prompt (Supabase)"); }
 
+    // Costruzione della storia della chat
     const chatHistory = [
       {
         role: "user",
         parts: [{ text: `SYSTEM CONTEXT:
         - Blueprint Attuale: ${JSON.stringify(currentBlueprint)}
-        - RISPONDI SOLO JSON.` }]
+        - RISPONDI ESCLUSIVAMENTE IN JSON SEGUENDO LE REGOLE.` }]
       },
       ...messages.map((msg: any) => ({
         role: msg.role === 'user' ? 'user' : 'model',
@@ -86,9 +99,11 @@ export async function POST(req: Request) {
       }))
     ];
 
+    // Setup AI con Fallback Multi-Modello
     const modelsToTry = ["gemini-2.0-flash-exp", "gemini-1.5-pro-002", "gemini-1.5-flash-002"];
     const genAI = new GoogleGenerativeAI(apiKey);
     let text = "";
+    let successModel = "";
 
     for (const modelName of modelsToTry) {
         try {
@@ -97,18 +112,38 @@ export async function POST(req: Request) {
                 systemInstruction: { role: 'system', parts: [{ text: baseInstruction }] },
                 generationConfig: { responseMimeType: "application/json" }
             });
-            const result = await model.generateContent({ contents: chatHistory });
-            text = result.response.text();
-            if (text) break;
-        } catch (e) { continue; }
+
+            // Timeout di sicurezza 15s
+            const result: any = await Promise.race([
+                model.generateContent({ contents: chatHistory }),
+                new Promise((_, reject) => setTimeout(() => reject(new Error("Timeout")), 15000))
+            ]);
+
+            const response = await result.response;
+            text = response.text();
+            
+            if (text) { 
+                successModel = modelName; 
+                break; 
+            }
+        } catch (e) { 
+            console.warn(`⚠️ Fallito ${modelName}`, e); 
+        }
     }
 
-    if (!text) throw new Error("AI Muta.");
+    if (!text) throw new Error("Nessuna risposta dall'AI (Tutti i modelli falliti).");
+
+    console.log(`🟢 Strategist (${successModel}) ha risposto.`);
+
+    // Pulizia JSON
+    let cleanedText = text.trim();
+    cleanedText = cleanedText.replace(/^```json/, '').replace(/^```/, '').replace(/```$/, '');
     
-    let cleanedText = text.trim().replace(/^```json/, '').replace(/^```/, '').replace(/```$/, '');
     const parsedData = JSON.parse(cleanedText);
     
-    if (!parsedData.reply) parsedData.reply = "Procediamo.";
+    // Fallback di sicurezza per la risposta testuale
+    if (!parsedData.reply && parsedData.message) parsedData.reply = parsedData.message;
+    if (!parsedData.reply) parsedData.reply = "Procediamo con la strategia.";
 
     return NextResponse.json(parsedData);
 
