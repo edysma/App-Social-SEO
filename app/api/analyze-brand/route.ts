@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
-import { GoogleGenerativeAI } from "@google/generative-ai";
 import * as cheerio from "cheerio";
 import { URL } from "url";
+import { AIOrchestrator } from "@/lib/ai-orchestrator";
 
 // Helper per scaricare e pulire una pagina
 async function fetchAndClean(url: string) {
@@ -10,23 +10,31 @@ async function fetchAndClean(url: string) {
         if (!res.ok) return "";
         const html = await res.text();
         const $ = cheerio.load(html);
-        // Rimuovi elementi inutili per risparmiare token
         $('script, style, noscript, iframe, svg, nav, footer, header, .cookie-banner').remove();
         return $('body').text().replace(/\s+/g, ' ').trim();
     } catch (e) { return ""; }
 }
 
-export async function POST(req: Request) {
-  try {
-    const apiKey = process.env.GOOGLE_API_KEY;
-    if (!apiKey) throw new Error("Manca GOOGLE_API_KEY");
+// Helper Parsing
+function cleanAndParseJSON(text: string) {
+    try {
+        let cleaned = text.replace(/```json/g, '').replace(/```/g, '').trim();
+        const firstOpen = cleaned.indexOf('{');
+        const lastClose = cleaned.lastIndexOf('}');
+        if (firstOpen !== -1 && lastClose !== -1) cleaned = cleaned.substring(firstOpen, lastClose + 1);
+        return JSON.parse(cleaned);
+    } catch (error) { throw new Error("Formato risposta non valido"); }
+}
 
+export async function POST(req: Request) {
+  console.log("🔵 API ANALYZE BRAND CHIAMATA (Via Gateway)");
+
+  try {
     const { websiteUrl, imageUrls } = await req.json();
-    const genAI = new GoogleGenerativeAI(apiKey);
     
     let websiteText = "";
     
-    // 1. DEEP CRAWLING LOGIC
+    // 1. DEEP CRAWLING LOGIC (Invariata)
     if (websiteUrl) {
         try {
             console.log(`🕷️ Deep Scraping: ${websiteUrl}`);
@@ -61,32 +69,21 @@ export async function POST(req: Request) {
                 if (subText) combinedText += `\n\nPAGINA ${link}:\n${subText.substring(0, 5000)}`;
             }
 
-            websiteText = combinedText.substring(0, 25000); // Limite di sicurezza
+            websiteText = combinedText.substring(0, 25000); 
             
         } catch (e) { console.warn("Scraping error:", e); }
     }
 
-    // 2. PREPARAZIONE IMMAGINI
-    const imageParts = [];
-    if (imageUrls && imageUrls.length > 0) {
-        for (const url of imageUrls) {
-            try {
-                const imgRes = await fetch(url);
-                const buffer = Buffer.from(await imgRes.arrayBuffer());
-                imageParts.push({
-                    inlineData: { data: buffer.toString('base64'), mimeType: imgRes.headers.get('content-type') || 'image/jpeg' }
-                });
-            } catch (e) {}
-        }
-    }
+    // 2. PREPARAZIONE MESSAGGIO MULTIMODALE PER ORCHESTRATOR
+    const userMessageParts: any[] = [];
 
-    // 3. ANALISI AI
-    const systemPrompt = `
+    // A. Testo del Prompt (con i dati del sito)
+    const promptText = `
       Sei un Brand Strategist Senior. Analizza questo brand in profondità.
       
       FONTI:
-      - Testo Sito Web (Home + Pagine interne): "${websiteText.substring(0, 500)}..."
-      - Screenshot Social (Vedi immagini).
+      - Testo Sito Web (Home + Pagine interne): "${websiteText.substring(0, 5000)}..." (Troncato se troppo lungo)
+      - Screenshot Social (Vedi immagini allegate).
 
       COMPILA IL BRAND KIT (JSON):
       {
@@ -99,18 +96,38 @@ export async function POST(req: Request) {
         "negative_rules": ["Cosa NON fare (es. vietato humor, vietato colori fluo)"]
       }
     `;
+    userMessageParts.push({ text: promptText });
 
-    const model = genAI.getGenerativeModel({ 
-        model: "gemini-2.0-flash-exp", 
-        generationConfig: { responseMimeType: "application/json" }
+    // B. Immagini (Screenshot)
+    if (imageUrls && imageUrls.length > 0) {
+        for (const url of imageUrls) {
+            try {
+                const imgRes = await fetch(url);
+                const buffer = Buffer.from(await imgRes.arrayBuffer());
+                userMessageParts.push({
+                    inlineData: { 
+                        data: buffer.toString('base64'), 
+                        mimeType: imgRes.headers.get('content-type') || 'image/jpeg' 
+                    }
+                });
+            } catch (e) { console.warn("Skip image:", url); }
+        }
+    }
+
+    // 3. CHIAMATA AI VIA GATEWAY
+    const textResponse = await AIOrchestrator.execute({
+        task: 'ANALYZER', // Ruolo dedicato per analisi dati
+        systemInstruction: "Sei un esperto di branding e analisi di mercato. Rispondi solo in JSON.",
+        userMessage: userMessageParts, // Passiamo l'array misto (testo + immagini)
+        jsonMode: true
     });
 
-    const result = await model.generateContent([systemPrompt, ...imageParts]);
-    const jsonResponse = JSON.parse(result.response.text());
+    const jsonResponse = cleanAndParseJSON(textResponse);
 
     return NextResponse.json({ success: true, data: jsonResponse });
 
   } catch (error: any) {
+    console.error("Brand Analysis Error:", error);
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 }

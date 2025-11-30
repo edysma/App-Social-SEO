@@ -8,14 +8,27 @@ const supabase = createClient(
 
 export async function POST(req: Request) {
   try {
+    // Riceviamo currentMedia e postType per gestire il formato
     const { postId, prompt, currentMedia = [], postType = 'square' } = await req.json();
 
     if (!prompt) throw new Error("Manca il prompt dell'immagine");
 
-    const apiKey = process.env.GOOGLE_API_KEY;
+    // 1. RECUPERO CONFIGURAZIONE AI DAL DB (Centralizzata)
+    // Cerchiamo quale modello è assegnato al task 'VISUAL'
+    const { data: route } = await supabase
+        .from('ai_routing')
+        .select('primary_model_id')
+        .eq('task_name', 'VISUAL')
+        .single();
+
+    // Fallback se il DB non risponde o non è configurato
+    const modelId = route?.primary_model_id || 'gemini-3-pro-image-preview';
     
-    // 1. MAPPING FORMATO -> ASPECT RATIO
-    // NanoBanana (Gemini 3 Image) accetta aspect ratio specifici
+    // NOTA: In produzione, l'API Key dovrebbe venire dal DB (tabella ai_providers) decriptata.
+    // Per ora usiamo la master key d'ambiente per semplicità.
+    const apiKey = process.env.GOOGLE_API_KEY;
+
+    // 2. MAPPING FORMATO -> ASPECT RATIO
     let aspectRatio = "1:1";
     const type = postType.toLowerCase();
 
@@ -27,13 +40,13 @@ export async function POST(req: Request) {
         aspectRatio = "4:5";
     }
     
-    // Arricchiamo il prompt per sicurezza (ridondanza semantica)
+    // Arricchiamo il prompt con l'aspect ratio per Gemini
     const enhancedPrompt = `${prompt} --aspect_ratio ${aspectRatio}`;
 
-    console.log(`Generazione Img: ${aspectRatio} per tipo ${type}`);
+    console.log(`Generazione Img con modello [${modelId}] - Formato: ${aspectRatio}`);
 
-    // 2. Chiamata a Gemini 3 Image (NanoBanana)
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-image-preview:generateContent?key=${apiKey}`;
+    // 3. CHIAMATA API (Dinamica in base al modello del DB)
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent?key=${apiKey}`;
 
     const response = await fetch(url, {
       method: "POST",
@@ -43,26 +56,25 @@ export async function POST(req: Request) {
             parts: [{ text: enhancedPrompt }] 
         }],
         generationConfig: {
-            responseModalities: ["IMAGE"],
-            // NOTA: Se l'API ufficiale supporta il parametro 'aspectRatio' diretto nella config, va qui.
-            // Altrimenti ci affidiamo al prompt engineering fatto sopra.
-            // Per ora manteniamo la config standard.
+            responseModalities: ["IMAGE"], // Specifica output immagine
         }
       })
     });
 
     if (!response.ok) {
         const errText = await response.text();
-        throw new Error(`Errore NanoBanana: ${errText}`);
+        throw new Error(`Errore AI Visual (${modelId}): ${errText}`);
     }
 
     const data = await response.json();
+    
+    // Estrazione immagine (compatibile con Gemini Vision)
     const imagePart = data.candidates?.[0]?.content?.parts?.find((p: any) => p.inlineData);
     const base64Image = imagePart?.inlineData?.data;
 
-    if (!base64Image) throw new Error("Nessuna immagine generata");
+    if (!base64Image) throw new Error("Nessuna immagine generata dall'AI");
 
-    // 3. Upload su Supabase
+    // 4. UPLOAD SU SUPABASE STORAGE
     const buffer = Buffer.from(base64Image, 'base64');
     const fileName = `post_${postId}_${aspectRatio.replace(':','-')}_${Date.now()}.png`;
     
@@ -77,13 +89,16 @@ export async function POST(req: Request) {
       .getPublicUrl(fileName);
 
     const newImageUrl = publicUrlData.publicUrl;
-    
-    // Gestione Array (Carosello)
+
+    // 5. AGGIORNAMENTO DB (Aggiunge al carosello)
     const updatedMediaList = [...currentMedia, newImageUrl];
 
     const { error: dbError } = await supabase
       .from('social_posts')
-      .update({ media_urls: updatedMediaList, status: 'draft' })
+      .update({ 
+        media_urls: updatedMediaList,
+        status: 'draft' 
+      })
       .eq('id', postId);
 
     if (dbError) throw dbError;
@@ -91,7 +106,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ success: true, imageUrl: newImageUrl, mediaList: updatedMediaList });
 
   } catch (error: any) {
-    console.error("ERRORE IMMAGINE:", error);
+    console.error("ERRORE GENERAZIONE IMG:", error);
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 }

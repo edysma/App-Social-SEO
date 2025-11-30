@@ -1,7 +1,7 @@
 import Link from "next/link"
 import { Card, CardHeader, CardTitle, CardDescription } from "@/components/ui/card"
 import { Button } from "@/components/ui/button" 
-import { Users, LayoutDashboard, Settings, LogOut, FileText } from "lucide-react"
+import { Users, LayoutDashboard, Settings, LogOut, FileText, CircuitBoard } from "lucide-react"
 import { NewClientModal } from "../components/NewClientModal"
 import { ClientList } from "../components/ClientList"
 
@@ -31,9 +31,20 @@ export default function AgencyDashboard() {
             Impostazioni
           </Button>
           
-          {/* NUOVO PULSANTE LOGS */}
-          <div className="pt-4 mt-4 border-t border-slate-100">
-             <Link href="/logs" className="w-full">
+          {/* SEZIONE ADMIN TOOLS */}
+          <div className="pt-4 mt-4 border-t border-slate-100 space-y-2">
+             <p className="px-2 text-[10px] font-bold text-slate-400 uppercase tracking-wider">Admin Tools</p>
+             
+             {/* Link al Gateway AI */}
+             <Link href="/admin/ai" className="w-full block">
+                <Button variant="ghost" className="w-full justify-start gap-2 text-violet-600 hover:text-violet-700 hover:bg-violet-50">
+                    <CircuitBoard className="h-4 w-4" />
+                    AI Gateway
+                </Button>
+             </Link>
+
+             {/* Link ai Log */}
+             <Link href="/logs" className="w-full block">
                 <Button variant="ghost" className="w-full justify-start gap-2 text-amber-600 hover:text-amber-700 hover:bg-amber-50">
                     <FileText className="h-4 w-4" />
                     Debug Logs
