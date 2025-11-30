@@ -1,102 +1,116 @@
 import { NextResponse } from "next/server";
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import * as cheerio from "cheerio";
+import { URL } from "url";
+
+// Helper per scaricare e pulire una pagina
+async function fetchAndClean(url: string) {
+    try {
+        const res = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0 (Compatible; AI-Bot)' } });
+        if (!res.ok) return "";
+        const html = await res.text();
+        const $ = cheerio.load(html);
+        // Rimuovi elementi inutili per risparmiare token
+        $('script, style, noscript, iframe, svg, nav, footer, header, .cookie-banner').remove();
+        return $('body').text().replace(/\s+/g, ' ').trim();
+    } catch (e) { return ""; }
+}
 
 export async function POST(req: Request) {
-  console.log("🔵 API ANALYZE BRAND CHIAMATA");
-
   try {
     const apiKey = process.env.GOOGLE_API_KEY;
     if (!apiKey) throw new Error("Manca GOOGLE_API_KEY");
 
     const { websiteUrl, imageUrls } = await req.json();
     const genAI = new GoogleGenerativeAI(apiKey);
-
-    // 1. SCRAPING SITO WEB (Testuale)
+    
     let websiteText = "";
+    
+    // 1. DEEP CRAWLING LOGIC
     if (websiteUrl) {
         try {
-            console.log(`Scraping: ${websiteUrl}`);
-            const res = await fetch(websiteUrl, { headers: { 'User-Agent': 'Mozilla/5.0 (Compatible; AI-Bot)' } });
-            if (res.ok) {
-                const html = await res.text();
-                const $ = cheerio.load(html);
-                // Rimuoviamo il rumore
-                $('script, style, noscript, iframe, svg, nav, footer, header').remove();
-                // Estraiamo testo pulito (primi 15.000 caratteri per stare nel contesto)
-                websiteText = $('body').text().replace(/\s+/g, ' ').trim().substring(0, 15000);
+            console.log(`🕷️ Deep Scraping: ${websiteUrl}`);
+            const res = await fetch(websiteUrl);
+            const html = await res.text();
+            const $ = cheerio.load(html);
+            
+            // Testo Home
+            let combinedText = "HOMEPAGE:\n" + $('body').text().replace(/\s+/g, ' ').trim().substring(0, 5000);
+
+            // Trova link interni interessanti
+            const relevantLinks = new Set<string>();
+            const keywords = ['chi-siamo', 'about', 'storia', 'mission', 'servizi', 'services', 'prodotti', 'products', 'valori'];
+            const baseUrlObj = new URL(websiteUrl);
+
+            $('a').each((_, el) => {
+                const href = $(el).attr('href');
+                if (!href) return;
+                try {
+                    const fullUrl = new URL(href, websiteUrl).toString();
+                    if (fullUrl.includes(baseUrlObj.hostname) && keywords.some(k => fullUrl.toLowerCase().includes(k))) {
+                        relevantLinks.add(fullUrl);
+                    }
+                } catch(e) {}
+            });
+
+            // Scarica max 3 pagine extra
+            const linksToVisit = Array.from(relevantLinks).slice(0, 3);
+            for (const link of linksToVisit) {
+                console.log(`   📄 Fetching: ${link}`);
+                const subText = await fetchAndClean(link);
+                if (subText) combinedText += `\n\nPAGINA ${link}:\n${subText.substring(0, 5000)}`;
             }
-        } catch (e) {
-            console.warn("Scraping fallito:", e);
-            websiteText = "Impossibile accedere al sito web. Basati solo sulle immagini e sulla tua conoscenza.";
-        }
+
+            websiteText = combinedText.substring(0, 25000); // Limite di sicurezza
+            
+        } catch (e) { console.warn("Scraping error:", e); }
     }
 
-    // 2. PREPARAZIONE IMMAGINI (Multimodale)
+    // 2. PREPARAZIONE IMMAGINI
     const imageParts = [];
     if (imageUrls && imageUrls.length > 0) {
-        console.log(`Scaricamento ${imageUrls.length} immagini per analisi...`);
         for (const url of imageUrls) {
             try {
                 const imgRes = await fetch(url);
-                const arrayBuffer = await imgRes.arrayBuffer();
-                const buffer = Buffer.from(arrayBuffer);
+                const buffer = Buffer.from(await imgRes.arrayBuffer());
                 imageParts.push({
-                    inlineData: {
-                        data: buffer.toString('base64'),
-                        mimeType: imgRes.headers.get('content-type') || 'image/jpeg'
-                    }
+                    inlineData: { data: buffer.toString('base64'), mimeType: imgRes.headers.get('content-type') || 'image/jpeg' }
                 });
-            } catch (e) { console.warn("Errore download immagine analisi:", url); }
+            } catch (e) {}
         }
     }
 
-    // 3. PROMPT DI SISTEMA PER ANALISI
+    // 3. ANALISI AI
     const systemPrompt = `
-      Sei un Brand Strategist di livello mondiale.
-      Il tuo compito è analizzare il materiale fornito (Testo Sito Web + Screenshot Social) per decodificare il DNA del Brand.
+      Sei un Brand Strategist Senior. Analizza questo brand in profondità.
       
-      INPUT:
-      - Testo grezzo del sito: "${websiteText.substring(0, 500)}..."
-      - Screenshot dei profili social (Visualizza le immagini allegate).
+      FONTI:
+      - Testo Sito Web (Home + Pagine interne): "${websiteText.substring(0, 500)}..."
+      - Screenshot Social (Vedi immagini).
 
-      OBIETTIVO:
-      Compila un Brand Kit completo restituendo ESCLUSIVAMENTE un oggetto JSON.
-      
-      SCHEMA JSON RICHIESTO:
+      COMPILA IL BRAND KIT (JSON):
       {
-        "tone_of_voice": "Descrivi l'atteggiamento (es. Autorevole ma empatico, Ironico, Istituzionale...)",
-        "target_audience": "Chi è il cliente ideale? (es. Gen Z appassionati di tech, Professionisti 40-50 anni...)",
-        "visual_style": "Descrivi lo stile fotografico per un fotografo/AI (es. Luci calde, minimalismo, colori saturi, scatti candid...)",
-        "color_palette": ["#HEX1", "#HEX2", "#HEX3", "#HEX4", "#HEX5"], // Estrai i colori dominanti dalle immagini e dal sito
-        "product_info": "Riassunto dei prodotti/servizi chiave offerti e dei loro USP (Unique Selling Propositions).",
-        "golden_samples": ["Esempio di frase/post tipico del brand", "Altro esempio di copy in stile"],
-        "negative_rules": ["Cosa NON fare/dire (es. Non usare slang, non usare il verde, non essere troppo formali)"]
+        "tone_of_voice": "Descrivi l'atteggiamento e lo stile verbale.",
+        "target_audience": "Chi è il cliente ideale? (Dati demografici e psicografici)",
+        "visual_style": "Direttive per il fotografo/grafico (Palette, Luci, Mood).",
+        "color_palette": ["#HEX..."], 
+        "product_info": "Elenco prodotti chiave e USP estratti dal sito.",
+        "golden_samples": ["Scrivi 2-3 esempi di copy ideali per questo brand"],
+        "negative_rules": ["Cosa NON fare (es. vietato humor, vietato colori fluo)"]
       }
-
-      Non aggiungere markdown. Restituisci solo il JSON.
     `;
 
-    // 4. CHIAMATA GEMINI VISION
-    // Usiamo gemini-1.5-flash-002 o gemini-1.5-pro-002 perché sono ottimi con le immagini multiple
     const model = genAI.getGenerativeModel({ 
-        model: "gemini-2.0-flash-exp", // O 1.5-pro se preferisci
+        model: "gemini-2.0-flash-exp", 
         generationConfig: { responseMimeType: "application/json" }
     });
 
-    const result = await model.generateContent([
-        systemPrompt, 
-        ...imageParts // Allega tutte le immagini
-    ]);
+    const result = await model.generateContent([systemPrompt, ...imageParts]);
+    const jsonResponse = JSON.parse(result.response.text());
 
-    const textResponse = result.response.text();
-    const jsonResponse = JSON.parse(textResponse);
-
-    console.log("✅ Analisi completata");
     return NextResponse.json({ success: true, data: jsonResponse });
 
   } catch (error: any) {
-    console.error("🔥 ERRORE ANALISI BRAND:", error);
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
 }
